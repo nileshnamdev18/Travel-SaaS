@@ -280,6 +280,7 @@ export interface HolidayPackage {
   reviewCount?: number;
   discountPercent?: number;
   cancellationPolicy?: string;
+  departures?: Array<{ date: string; seatsTotal: number; seatsBooked: number; priceOverride?: number }>;
 }
 
 export interface HolidayBookingRecord {

@@ -20,12 +20,109 @@ import {
 import { PdfEngine } from '../../services/pdfGenerator';
 
 export const MyTripsDrawer: React.FC = () => {
-  const { isMyTripsOpen, setIsMyTripsOpen, bookings, formatPrice, cancelBooking } = useApp();
+  const {
+    isMyTripsOpen,
+    setIsMyTripsOpen,
+    bookings,
+    holidayBookings,
+    holidayPackages,
+    visaApplications,
+    formatPrice,
+    cancelBooking,
+    updateHolidayBookingStatus
+  } = useApp();
   const [filter, setFilter] = useState<'all' | 'confirmed' | 'pending_approval' | 'cancelled'>('all');
 
   if (!isMyTripsOpen) return null;
 
-  const filteredBookings = bookings.filter(b => {
+  const mappedHolidayBookings: BookingRecord[] = holidayBookings.map(hb => {
+    const pkg = holidayPackages.find(p => p.id === hb.packageId || p.title === hb.packageTitle);
+    const mappedStatus: BookingStatus =
+      hb.status === 'confirmed' || hb.status === 'completed'
+        ? 'confirmed'
+        : hb.status === 'cancelled'
+          ? 'cancelled'
+          : 'pending_approval';
+    return {
+      id: hb.id,
+      referenceCode: hb.bookingReference,
+      bookingRef: hb.bookingReference,
+      vertical: 'holiday',
+      title: hb.packageTitle,
+      subtitle: `${hb.destination} • Ex-${hb.departureCity} • ${hb.selectedHotelTier}`,
+      imageUrl: pkg?.heroImage || 'https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1?auto=format&fit=crop&w=600&q=80',
+      bookingDate: hb.createdAt ? new Date(hb.createdAt).toLocaleDateString('en-IN') : 'Recent',
+      travelDates: hb.travelDate,
+      travelDate: hb.travelDate,
+      travelerName: hb.customerName,
+      passenger: {
+        fullName: hb.customerName,
+        email: hb.customerEmail,
+        phone: hb.customerPhone
+      },
+      paxCount: (hb.paxAdults || 1) + (hb.paxChildren || 0),
+      totalAmountUSD: hb.totalAmountUSD,
+      appliedCurrency: 'USD',
+      convertedAmount: hb.totalAmountUSD,
+      status: mappedStatus,
+      policyCompliance: {
+        inPolicy: true,
+        reason: hb.customNotes ? `Holiday Status: ${hb.status.replace(/_/g, ' ')} — ${hb.customNotes}` : `Holiday Status: ${hb.status.replace(/_/g, ' ')}`
+      },
+      addons: [],
+      paymentMethod: 'Personal Visa',
+      details: {
+        isHolidayBooking: true,
+        holidayStatus: hb.status,
+        adults: hb.paxAdults,
+        children: hb.paxChildren,
+        hotelTier: hb.selectedHotelTier,
+        departureCity: hb.departureCity
+      }
+    };
+  });
+
+  const mappedVisaBookings: BookingRecord[] = visaApplications.map(va => {
+    const mappedStatus: BookingStatus =
+      va.status === 'approved'
+        ? 'confirmed'
+        : va.status === 'rejected'
+          ? 'cancelled'
+          : 'pending_approval';
+    return {
+      id: va.id,
+      referenceCode: va.trackingId,
+      bookingRef: va.trackingId,
+      vertical: 'visa',
+      title: `${va.country} — ${va.visaType}`,
+      subtitle: `${(va.flowType || 'evisa').toUpperCase()} • Passport ${va.passportNumber}`,
+      imageUrl: 'https://images.unsplash.com/photo-1544027993-37dbfe43562a?auto=format&fit=crop&w=600&q=80',
+      bookingDate: va.submissionDate || 'Recent',
+      travelDates: va.guaranteedDeliveryDate ? `By ${va.guaranteedDeliveryDate}` : 'Standard SLA',
+      travelerName: va.applicantName,
+      passenger: {
+        fullName: va.applicantName,
+        email: va.applicantEmail || '',
+        phone: va.applicantPhone || ''
+      },
+      paxCount: 1,
+      totalAmountUSD: va.totalAmountUSD || 0,
+      appliedCurrency: 'USD',
+      convertedAmount: va.totalAmountUSD || 0,
+      status: mappedStatus,
+      policyCompliance: {
+        inPolicy: true,
+        reason: `Visa Status: ${va.status.replace(/_/g, ' ')}`
+      },
+      addons: [],
+      paymentMethod: 'Personal Visa',
+      details: { isVisaBooking: true }
+    };
+  });
+
+  const allBookings = [...mappedHolidayBookings, ...mappedVisaBookings, ...bookings];
+
+  const filteredBookings = allBookings.filter(b => {
     if (filter === 'all') return true;
     return b.status === filter;
   });
@@ -102,10 +199,10 @@ export const MyTripsDrawer: React.FC = () => {
         {/* Filter Pills */}
         <div style={{ display: 'flex', gap: '8px', marginBottom: '1.5rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
           {[
-            { id: 'all', label: `All Bookings (${bookings.length})` },
-            { id: 'confirmed', label: `Confirmed (${bookings.filter(b => b.status === 'confirmed').length})` },
-            { id: 'pending_approval', label: `Pending Approvals (${bookings.filter(b => b.status === 'pending_approval').length})` },
-            { id: 'cancelled', label: `Cancelled (${bookings.filter(b => b.status === 'cancelled').length})` }
+            { id: 'all', label: `All Bookings (${allBookings.length})` },
+            { id: 'confirmed', label: `Confirmed (${allBookings.filter(b => b.status === 'confirmed').length})` },
+            { id: 'pending_approval', label: `Pending / In Progress (${allBookings.filter(b => b.status === 'pending_approval').length})` },
+            { id: 'cancelled', label: `Cancelled (${allBookings.filter(b => b.status === 'cancelled').length})` }
           ].map((tab) => (
             <button
               key={tab.id}
@@ -225,7 +322,13 @@ export const MyTripsDrawer: React.FC = () => {
                     {booking.status !== 'cancelled' && (
                       <button 
                         className="btn btn-sm btn-secondary"
-                        onClick={() => cancelBooking(booking.id)}
+                        onClick={() => {
+                          if (booking.details?.isHolidayBooking) {
+                            updateHolidayBookingStatus(booking.referenceCode, 'cancelled', 'Cancelled by traveler in My Trips');
+                          } else {
+                            cancelBooking(booking.id);
+                          }
+                        }}
                         style={{ color: 'var(--color-danger)' }}
                       >
                         <Trash2 size={13} />

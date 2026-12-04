@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
-import { checkApiHealth, packagesApi, adminApi, bookingsApi } from '../../services/apiClient';
+import { checkApiHealth, packagesApi, adminApi, bookingsApi, visaAppsApi } from '../../services/apiClient';
 import { holidayBackend } from '../../services/holidayService';
 import { 
   ShieldCheck, 
@@ -44,6 +44,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
+import jsPDF from 'jspdf';
 import { 
   CountryVisaInfo, 
   VisaApplicationStatus, 
@@ -114,6 +115,7 @@ export const SuperAdminPanel: React.FC = () => {
   useEffect(() => {
     if (isDbConnected) {
       adminApi.allBookings({ limit: 100 }).then(r => setAdminHolidayBookings(r.data || [])).catch(() => {});
+      visaAppsApi.listAll().then(r => setAdminVisaApps(r.data || [])).catch(() => {});
     }
   }, [isDbConnected]);
   
@@ -191,7 +193,7 @@ export const SuperAdminPanel: React.FC = () => {
   const [isPdfExtracting, setIsPdfExtracting] = useState(false);
   const [pdfExtractError, setPdfExtractError] = useState<string | null>(null);
   const [pdfExtractSuccess, setPdfExtractSuccess] = useState<string | null>(null);
-  const [builderTab, setBuilderTab] = useState<'basic' | 'pricing' | 'media' | 'itinerary' | 'inclusions'>('basic');
+  const [builderTab, setBuilderTab] = useState<'basic' | 'pricing' | 'media' | 'itinerary' | 'inclusions' | 'departures'>('basic');
   const [editingPackageId, setEditingPackageId] = useState<string | null>(null);
 
   const initialNewHolidayState: Partial<HolidayPackage> = {
@@ -249,7 +251,8 @@ export const SuperAdminPanel: React.FC = () => {
     rating: 4.6,
     reviewCount: 140,
     discountPercent: 10,
-    cancellationPolicy: 'Free cancellation up to 10 days before departure.'
+    cancellationPolicy: 'Free cancellation up to 10 days before departure.',
+    departures: []
   };
 
   // Holiday Package CRUD state
@@ -260,7 +263,14 @@ export const SuperAdminPanel: React.FC = () => {
 
   // Filters state
   const [visaAppStatusFilter, setVisaAppStatusFilter] = useState<string>('all');
+  const [adminVisaApps, setAdminVisaApps] = useState<any[] | null>(null);
+  const [courierAwbInputs, setCourierAwbInputs] = useState<Record<string, string>>({});
   const [holidayBookingStatusFilter, setHolidayBookingStatusFilter] = useState<string>('all');
+  const [kanbanViewMode, setKanbanViewMode] = useState<'kanban' | 'table'>('kanban');
+  const [expandedBookingId, setExpandedBookingId] = useState<string | null>(null);
+  const [adminNoteInputs, setAdminNoteInputs] = useState<Record<string, string>>({});
+  const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
+  const [copiedQuoteId, setCopiedQuoteId] = useState<string | null>(null);
 
   // Marketing Attribution Campaigns Data
   const attributionCampaigns = [
@@ -392,6 +402,12 @@ export const SuperAdminPanel: React.FC = () => {
       highlights: pkg.highlights || [],
       inclusions: pkg.inclusions || [],
       exclusions: pkg.exclusions || [],
+      departures: (pkg.departures || []).map(d => ({
+        date: d.date ? new Date(d.date).toISOString().split('T')[0] : '',
+        seatsTotal: d.seatsTotal ?? 20,
+        seatsBooked: d.seatsBooked ?? 0,
+        priceOverride: d.priceOverride
+      })),
       hotelTiers: pkg.hotelTiers || {
         standard: 'Standard Quality Accommodation',
         deluxe: 'Deluxe 4-Star Accommodation',
@@ -591,7 +607,8 @@ export const SuperAdminPanel: React.FC = () => {
         rating: newHolidayForm.rating ?? 4.6,
         reviewCount: newHolidayForm.reviewCount ?? 140,
         discountPercent: newHolidayForm.discountPercent || 10,
-        cancellationPolicy: newHolidayForm.cancellationPolicy || 'Free cancellation up to 10 days before departure.'
+        cancellationPolicy: newHolidayForm.cancellationPolicy || 'Free cancellation up to 10 days before departure.',
+        departures: newHolidayForm.departures || []
       };
       addHolidayPackage(createdPkg);
       setShowAddHolidayModal(false);
@@ -599,10 +616,32 @@ export const SuperAdminPanel: React.FC = () => {
     }
   };
 
-  const filteredVisaApplications = visaApplications.filter(app => {
+  const sourceVisaApplications = (adminVisaApps && adminVisaApps.length > 0 ? adminVisaApps : visaApplications).map((a: any) => ({
+    ...a,
+    id: a._id || a.id,
+    submissionDate: a.submissionDate || (a.createdAt ? new Date(a.createdAt).toISOString().slice(0, 16).replace('T', ' ') : '')
+  }));
+
+  const filteredVisaApplications = sourceVisaApplications.filter((app: any) => {
     if (visaAppStatusFilter === 'all') return true;
     return app.status === visaAppStatusFilter;
   });
+
+  const handleUpdateVisaStatus = async (app: any, nextStatus: string, courierAwb?: string) => {
+    const isMongo = /^[a-f0-9]{24}$/i.test(String(app.id || app._id));
+    if (isMongo) {
+      try {
+        await visaAppsApi.updateStatus(app.id || app._id, {
+          status: nextStatus,
+          courierAwb: courierAwb !== undefined ? courierAwb : app.courierAwb,
+          note: courierAwb ? `Courier AWB ${courierAwb} attached (${nextStatus})` : `Status updated to ${nextStatus} by Super Admin`
+        });
+        const r = await visaAppsApi.listAll();
+        if (r.success) setAdminVisaApps(r.data || []);
+      } catch {}
+    }
+    updateVisaApplicationStatus(app.trackingId, nextStatus as VisaApplicationStatus, `Status updated to ${nextStatus} by Super Admin`);
+  };
 
   const mapApiBooking = (b: any) => ({
     id: b._id || b.id,
@@ -633,6 +672,187 @@ export const SuperAdminPanel: React.FC = () => {
     if (holidayBookingStatusFilter === 'all') return true;
     return b.status === holidayBookingStatusFilter;
   });
+
+  // ─── Booking Voucher PDF Generator ───────────────────────────────────────────
+  const handleDownloadVoucherPDF = (b: (typeof sourceHolidayBookings)[number]) => {
+    const doc = new jsPDF();
+
+    // Header
+    doc.setFillColor(15, 76, 164);
+    doc.rect(0, 0, 210, 40, 'F');
+    doc.setFillColor(254, 233, 0);
+    doc.rect(0, 40, 210, 3, 'F');
+
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(16);
+    doc.setFont('helvetica', 'bold');
+    doc.text('TravelPulse INDIA — OFFICIAL BOOKING VOUCHER', 14, 18);
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'normal');
+    doc.text('Super Admin Authorized Document | Valid only with TravelPulse Holidays stamp', 14, 30);
+
+    // Booking Reference Banner
+    doc.setFillColor(254, 233, 0);
+    doc.rect(14, 50, 182, 18, 'F');
+    doc.setTextColor(15, 76, 164);
+    doc.setFontSize(13);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`BOOKING REFERENCE: ${b.bookingReference}`, 20, 62);
+
+    // Status badge
+    const statusColors: Record<string, [number, number, number]> = {
+      confirmed: [16, 185, 129],
+      inquiry_received: [245, 158, 11],
+      quote_sent: [59, 130, 246],
+      cancelled: [239, 68, 68],
+      completed: [107, 114, 128]
+    };
+    const sc = statusColors[b.status] || [107, 114, 128];
+    doc.setFillColor(...sc);
+    doc.roundedRect(145, 51, 50, 15, 3, 3, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(8);
+    doc.text(b.status.replace('_', ' ').toUpperCase(), 148, 61);
+
+    // Package Info
+    doc.setTextColor(36, 38, 45);
+    doc.setFontSize(10);
+    doc.setFont('helvetica', 'bold');
+    doc.text('TOUR DETAILS', 14, 82);
+    doc.setDrawColor(220, 220, 220);
+    doc.line(14, 85, 196, 85);
+
+    doc.setFontSize(9);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(36, 38, 45);
+
+    const packageLines = [
+      [`Package Name:`, b.packageTitle],
+      [`Destination:`, b.destination],
+      [`Travel Date:`, b.travelDate],
+      [`Departure City:`, `Ex-${b.departureCity}`],
+      [`Hotel Tier:`, b.selectedHotelTier]
+    ];
+    let yPos = 93;
+    packageLines.forEach(([label, value]) => {
+      doc.setFont('helvetica', 'bold');
+      doc.text(label, 14, yPos);
+      doc.setFont('helvetica', 'normal');
+      doc.text(value as string, 60, yPos);
+      yPos += 7;
+    });
+
+    // Customer Info
+    yPos += 4;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(36, 38, 45);
+    doc.text('PASSENGER DETAILS', 14, yPos);
+    doc.line(14, yPos + 3, 196, yPos + 3);
+    yPos += 10;
+
+    const customerLines = [
+      [`Lead Traveler:`, b.customerName],
+      [`Email:`, b.customerEmail],
+      [`Mobile:`, b.customerPhone],
+      [`Adults:`, String(b.paxAdults)],
+      [`Children:`, String(b.paxChildren)]
+    ];
+    customerLines.forEach(([label, value]) => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.text(label, 14, yPos);
+      doc.setFont('helvetica', 'normal');
+      doc.text(value as string, 60, yPos);
+      yPos += 7;
+    });
+
+    // Pricing Summary
+    yPos += 4;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.text('PAYMENT SUMMARY', 14, yPos);
+    doc.line(14, yPos + 3, 196, yPos + 3);
+    yPos += 10;
+
+    doc.setFillColor(240, 247, 255);
+    doc.rect(14, yPos - 5, 182, 32, 'F');
+    doc.setFontSize(9);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(86, 94, 115);
+    doc.text(`Wholesale Cost:`, 20, yPos);
+    doc.text(`USD ${b.wholesaleCostUSD || '—'}`, 100, yPos);
+    yPos += 8;
+    doc.text(`Platform Margin:`, 20, yPos);
+    doc.text(`USD ${b.markupAmountUSD || '—'}`, 100, yPos);
+    yPos += 8;
+
+    doc.setFillColor(15, 76, 164);
+    doc.rect(14, yPos - 5, 182, 14, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text(`TOTAL AMOUNT BILLED:`, 20, yPos + 4);
+    doc.text(`USD ${b.totalAmountUSD}`, 130, yPos + 4);
+    yPos += 18;
+
+    // Admin Notes
+    if (b.customNotes) {
+      doc.setTextColor(36, 38, 45);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.text('NOTES:', 14, yPos);
+      doc.setFont('helvetica', 'normal');
+      doc.text(doc.splitTextToSize(b.customNotes, 170), 14, yPos + 6);
+    }
+
+    // Footer
+    doc.setFontSize(7.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text('TravelPulse India | Super Admin Authorized Voucher | This document is proof of booking.', 14, 283);
+    doc.text(`Generated: ${new Date().toLocaleString('en-IN')}`, 14, 288);
+
+    doc.save(`TravelPulse_Voucher_${b.bookingReference}.pdf`);
+  };
+
+  // ─── Save admin note to backend ──────────────────────────────────────────────
+  const handleSaveAdminNote = async (b: (typeof sourceHolidayBookings)[number]) => {
+    const note = adminNoteInputs[b.id] ?? b.customNotes ?? '';
+    setSavingNoteId(b.id);
+    try {
+      const isMongo = /^[a-f0-9]{24}$/i.test(String(b.id));
+      if (isMongo) {
+        await bookingsApi.updateStatus(b.id, b.status, note);
+        adminApi.allBookings({ limit: 100 }).then(r => setAdminHolidayBookings(r.data || [])).catch(() => {});
+      } else {
+        updateHolidayBookingStatus(b.bookingReference, b.status as any, note);
+      }
+    } catch {}
+    setSavingNoteId(null);
+  };
+
+  // ─── Generate & copy customer Quote Link ─────────────────────────────────────
+  const handleSendQuoteLink = async (b: (typeof sourceHolidayBookings)[number]) => {
+    const quoteUrl = `${window.location.origin}/?quote=${encodeURIComponent(b.bookingReference)}`;
+    try {
+      await navigator.clipboard?.writeText(quoteUrl);
+    } catch {}
+    setCopiedQuoteId(b.id);
+    setTimeout(() => setCopiedQuoteId(prev => (prev === b.id ? null : prev)), 3000);
+
+    // Move inquiry_received / customizing -> quote_sent automatically
+    if (b.status === 'inquiry_received' || b.status === 'customizing') {
+      try {
+        const isMongo = /^[a-f0-9]{24}$/i.test(String(b.id));
+        if (isMongo) {
+          await bookingsApi.updateStatus(b.id, 'quote_sent', b.customNotes || 'Quote link generated & sent to customer');
+          adminApi.allBookings({ limit: 100 }).then(r => setAdminHolidayBookings(r.data || [])).catch(() => {});
+        } else {
+          updateHolidayBookingStatus(b.bookingReference, 'quote_sent', b.customNotes || 'Quote link generated & sent to customer');
+        }
+      } catch {}
+    }
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
@@ -1160,7 +1380,7 @@ export const SuperAdminPanel: React.FC = () => {
                       <td style={{ padding: '12px 14px' }}>
                         <select
                           value={app.status}
-                          onChange={e => updateVisaApplicationStatus(app.trackingId, e.target.value as VisaApplicationStatus, 'Status updated by Super Admin')}
+                          onChange={e => handleUpdateVisaStatus(app, e.target.value)}
                           style={{
                             padding: '4px 8px',
                             borderRadius: '4px',
@@ -1175,14 +1395,37 @@ export const SuperAdminPanel: React.FC = () => {
                           <option value="docs_uploaded">Docs Uploaded</option>
                           <option value="ocr_verified">OCR Verified</option>
                           <option value="embassy_processing">Embassy Processing</option>
+                          <option value="courier_dispatched">Courier Dispatched</option>
                           <option value="approved">Approved & Issued</option>
                           <option value="rejected">Rejected</option>
                         </select>
                       </td>
                       <td style={{ padding: '12px 14px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                        {app.doorstepAddress ? (
-                          <div>
-                            <span style={{ fontWeight: 700, color: '#d97706' }}>📦 Doorstep:</span> {app.doorstepAddress.city} ({app.doorstepAddress.pickupSlot})
+                        {app.flowType === 'sticker' || app.doorstepAddress ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            {app.doorstepAddress && (
+                              <div>
+                                <span style={{ fontWeight: 700, color: '#d97706' }}>📦 Doorstep:</span> {app.doorstepAddress.city} ({app.doorstepAddress.pickupSlot})
+                              </div>
+                            )}
+                            <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                              <input
+                                type="text"
+                                className="form-input"
+                                style={{ fontSize: '0.72rem', padding: '2px 6px', width: 120 }}
+                                placeholder="Courier AWB #"
+                                value={courierAwbInputs[app.id] ?? app.courierAwb ?? ''}
+                                onChange={e => setCourierAwbInputs({ ...courierAwbInputs, [app.id]: e.target.value })}
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-secondary"
+                                style={{ fontSize: '0.68rem', padding: '2px 7px' }}
+                                onClick={() => handleUpdateVisaStatus(app, app.status === 'embassy_processing' ? 'courier_dispatched' : app.status, courierAwbInputs[app.id] ?? app.courierAwb ?? '')}
+                              >
+                                Save AWB
+                              </button>
+                            </div>
                           </div>
                         ) : (
                           <span>100% Digital e-Visa</span>
@@ -1776,131 +2019,330 @@ export const SuperAdminPanel: React.FC = () => {
             </form>
           </div>
 
-          {/* Sub-section B: Customer Holiday Bookings & Lead Pipeline */}
+          {/* Sub-section B: Customer Holiday Bookings — Kanban Pipeline */}
           <div className="card" style={{ padding: '1.5rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '1rem' }}>
               <div>
                 <h3 style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--text-heading)', margin: 0 }}>
-                  Holiday Bookings & Customized Inquiries ({sourceHolidayBookings.length})
+                  Holiday Bookings Pipeline ({sourceHolidayBookings.length} Bookings)
                 </h3>
                 <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', margin: '4px 0 0' }}>
-                  Manage reservations, review passenger details, and advance status through the TravelPulse booking pipeline.
+                  Drag-free pipeline — click the status dropdown on each card to advance a booking through the fulfillment stages.
                 </p>
               </div>
 
-              {/* Status Filter */}
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {['all', 'inquiry_received', 'customizing', 'quote_sent', 'confirmed', 'completed', 'cancelled'].map(st => (
-                  <button
-                    key={st}
-                    className={`btn btn-sm ${holidayBookingStatusFilter === st ? 'btn-primary' : 'btn-secondary'}`}
-                    style={holidayBookingStatusFilter === st ? { background: '#d97706', borderColor: '#d97706' } : {}}
-                    onClick={() => setHolidayBookingStatusFilter(st)}
-                  >
-                    {st === 'all' ? 'All' : st.replace('_', ' ').toUpperCase()}
-                  </button>
-                ))}
+              {/* View toggle + filter */}
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  className={`btn btn-sm ${kanbanViewMode === 'kanban' ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ fontSize: '0.75rem' }}
+                  onClick={() => setKanbanViewMode('kanban')}
+                >
+                  🗂 Kanban Board
+                </button>
+                <button
+                  className={`btn btn-sm ${kanbanViewMode === 'table' ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ fontSize: '0.75rem' }}
+                  onClick={() => setKanbanViewMode('table')}
+                >
+                  📋 Table View
+                </button>
               </div>
             </div>
 
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
-                <thead>
-                  <tr style={{ background: 'var(--bg-card-subtle)', textAlign: 'left', borderBottom: '1px solid var(--border-color)' }}>
-                    <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Booking Ref</th>
-                    <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Package & Destination</th>
-                    <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Customer & Contact</th>
-                    <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Schedule & Pax</th>
-                    <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Revenue Breakdown</th>
-                    <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Booking Status</th>
-                    <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredHolidayBookings.map(b => (
-                    <tr key={b.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
-                      <td style={{ padding: '12px 14px', fontWeight: 800, color: '#d97706' }}>
-                        {b.bookingReference}
-                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 400 }}>{b.createdAt}</div>
-                      </td>
+            {/* ── KANBAN VIEW ── */}
+            {kanbanViewMode === 'kanban' && (() => {
+              const COLUMNS: Array<{ key: string; label: string; color: string; bg: string; emoji: string }> = [
+                { key: 'inquiry_received', label: 'Inquiry Received', color: '#d97706', bg: 'rgba(217,119,6,0.08)', emoji: '📥' },
+                { key: 'customizing',      label: 'Customizing',       color: '#7c3aed', bg: 'rgba(124,58,237,0.08)', emoji: '✏️' },
+                { key: 'quote_sent',       label: 'Quote Sent',        color: '#2563eb', bg: 'rgba(37,99,235,0.08)', emoji: '📤' },
+                { key: 'confirmed',        label: 'Confirmed & Paid',  color: '#059669', bg: 'rgba(5,150,105,0.08)', emoji: '✅' },
+                { key: 'completed',        label: 'Completed',         color: '#374151', bg: 'rgba(55,65,81,0.08)', emoji: '🏁' },
+                { key: 'cancelled',        label: 'Cancelled',         color: '#dc2626', bg: 'rgba(220,38,38,0.08)', emoji: '❌' }
+              ];
+              return (
+                <div style={{ overflowX: 'auto', paddingBottom: 8 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(240px, 1fr))', gap: 12, minWidth: 1440 }}>
+                    {COLUMNS.map(col => {
+                      const cards = sourceHolidayBookings.filter(b => b.status === col.key);
+                      return (
+                        <div key={col.key} style={{ background: col.bg, borderRadius: 14, padding: '12px 10px', border: `1.5px solid ${col.color}22` }}>
+                          {/* Column header */}
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                            <span style={{ fontSize: '0.78rem', fontWeight: 800, color: col.color, textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                              {col.emoji} {col.label}
+                            </span>
+                            <span style={{ background: col.color, color: '#fff', borderRadius: 20, fontSize: '0.72rem', fontWeight: 800, padding: '2px 8px' }}>
+                              {cards.length}
+                            </span>
+                          </div>
 
-                      <td style={{ padding: '12px 14px' }}>
-                        <div style={{ fontWeight: 700, color: 'var(--text-heading)' }}>{b.packageTitle}</div>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>📍 {b.destination}</div>
-                        <span style={{ fontSize: '0.68rem', fontWeight: 700, padding: '2px 6px', borderRadius: 10, background: b.destinationType === 'domestic' ? 'rgba(5,150,105,0.1)' : 'rgba(217,119,6,0.1)', color: b.destinationType === 'domestic' ? '#059669' : '#d97706' }}>
-                          {b.destinationType === 'domestic' ? '🇮🇳 Domestic' : '🌍 International'}
-                        </span>
-                      </td>
+                          {/* Cards */}
+                          {cards.length === 0 && (
+                            <div style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.76rem', padding: '1.5rem 0' }}>
+                              No bookings here
+                            </div>
+                          )}
+                          {cards.map(b => {
+                            const isExpanded = expandedBookingId === b.id;
+                            return (
+                              <div
+                                key={b.id}
+                                style={{
+                                  background: '#fff',
+                                  borderRadius: 10,
+                                  padding: '10px 11px',
+                                  marginBottom: 9,
+                                  boxShadow: '0 2px 8px rgba(0,0,0,0.07)',
+                                  border: `1px solid ${col.color}30`,
+                                  cursor: 'pointer'
+                                }}
+                                onClick={() => setExpandedBookingId(isExpanded ? null : b.id)}
+                              >
+                                {/* Card header */}
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 }}>
+                                  <span style={{ fontSize: '0.72rem', fontWeight: 800, color: col.color }}>
+                                    {b.bookingReference}
+                                  </span>
+                                  <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                                    {b.travelDate}
+                                  </span>
+                                </div>
 
-                      <td style={{ padding: '12px 14px' }}>
-                        <div style={{ fontWeight: 700 }}>{b.customerName}</div>
-                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{b.customerEmail}</div>
-                        <div style={{ fontSize: '0.72rem', color: 'var(--brand-blue)' }}>{b.customerPhone}</div>
-                      </td>
+                                <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#24262D', lineHeight: 1.3, marginBottom: 4 }}>
+                                  {b.packageTitle}
+                                </div>
+                                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginBottom: 6 }}>
+                                  📍 {b.destination} · Ex-{b.departureCity}
+                                </div>
+                                <div style={{ fontSize: '0.72rem', color: '#374151', marginBottom: 6 }}>
+                                  👤 {b.customerName}<br />
+                                  📱 {b.customerPhone}
+                                </div>
+                                <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#d97706' }}>
+                                  ${b.totalAmountUSD} · {b.paxAdults}A{b.paxChildren > 0 ? `+${b.paxChildren}K` : ''} · {b.selectedHotelTier}
+                                </div>
 
-                      <td style={{ padding: '12px 14px' }}>
-                        <div style={{ fontWeight: 700 }}>{b.travelDate}</div>
-                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Ex-{b.departureCity}</div>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--text-main)', marginTop: 2 }}>
-                          {b.paxAdults} Adults {b.paxChildren > 0 ? `+ ${b.paxChildren} Kids` : ''} ({b.selectedHotelTier})
+                                {/* Expanded detail */}
+                                {isExpanded && (
+                                  <div style={{ marginTop: 10, borderTop: '1px solid #EDEEF1', paddingTop: 10 }} onClick={e => e.stopPropagation()}>
+                                    {/* Status changer */}
+                                    <div style={{ marginBottom: 8 }}>
+                                      <label style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 3 }}>ADVANCE STATUS</label>
+                                      <select
+                                        value={b.status}
+                                        onChange={e => {
+                                          const newStatus = e.target.value as HolidayBookingStatus;
+                                          const isMongo = /^[a-f0-9]{24}$/i.test(String(b.id));
+                                          if (isMongo) {
+                                            bookingsApi.updateStatus(b.id, newStatus, adminNoteInputs[b.id] || b.customNotes || '').then(() => {
+                                              adminApi.allBookings({ limit: 100 }).then(r => setAdminHolidayBookings(r.data || [])).catch(() => {});
+                                            }).catch(() => {});
+                                          } else {
+                                            updateHolidayBookingStatus(b.bookingReference, newStatus, 'Status updated by Super Admin');
+                                          }
+                                        }}
+                                        style={{ width: '100%', padding: '5px 8px', borderRadius: 6, border: '1px solid var(--border-color)', fontSize: '0.78rem', fontWeight: 700, background: 'var(--bg-card)' }}
+                                      >
+                                        <option value="inquiry_received">📥 Inquiry Received</option>
+                                        <option value="customizing">✏️ Customizing Plan</option>
+                                        <option value="quote_sent">📤 Quote Sent</option>
+                                        <option value="confirmed">✅ Confirmed & Paid</option>
+                                        <option value="completed">🏁 Completed</option>
+                                        <option value="cancelled">❌ Cancelled</option>
+                                      </select>
+                                    </div>
+
+                                    {/* Admin notes */}
+                                    <div style={{ marginBottom: 8 }}>
+                                      <label style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 3 }}>ADMIN NOTES</label>
+                                      <textarea
+                                        rows={2}
+                                        value={adminNoteInputs[b.id] ?? (b.customNotes || '')}
+                                        onChange={e => setAdminNoteInputs(prev => ({ ...prev, [b.id]: e.target.value }))}
+                                        placeholder="Add notes about this booking..."
+                                        style={{ width: '100%', padding: '5px 8px', borderRadius: 6, border: '1px solid var(--border-color)', fontSize: '0.75rem', resize: 'none', fontFamily: 'inherit', boxSizing: 'border-box' }}
+                                      />
+                                      <button
+                                        className="btn btn-sm btn-primary"
+                                        style={{ width: '100%', marginTop: 4, fontSize: '0.72rem', padding: '4px 8px' }}
+                                        onClick={() => handleSaveAdminNote(b)}
+                                        disabled={savingNoteId === b.id}
+                                      >
+                                        {savingNoteId === b.id ? '⏳ Saving...' : '💾 Save Note'}
+                                      </button>
+                                    </div>
+
+                                    {/* Quick actions */}
+                                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                                      <button
+                                        className="btn btn-sm btn-secondary"
+                                        style={{ flex: 1, fontSize: '0.68rem', padding: '4px 6px', background: '#25D366', color: '#fff', borderColor: '#25D366' }}
+                                        onClick={() => window.open(`https://wa.me/${b.customerPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hello ${b.customerName}! Following up on your TravelPulse Holiday Booking #${b.bookingReference} for ${b.packageTitle}. How can we help you today?`)}`, '_blank')}
+                                      >
+                                        📲 WhatsApp
+                                      </button>
+                                      <button
+                                        className="btn btn-sm btn-secondary"
+                                        style={{ flex: 1, fontSize: '0.68rem', padding: '4px 6px' }}
+                                        onClick={() => handleDownloadVoucherPDF(b)}
+                                      >
+                                        📄 Voucher PDF
+                                      </button>
+                                      <button
+                                        className="btn btn-sm btn-primary"
+                                        style={{ flex: '1 1 100%', fontSize: '0.68rem', padding: '4px 6px', background: copiedQuoteId === b.id ? '#198754' : '#0F4CA4', borderColor: copiedQuoteId === b.id ? '#198754' : '#0F4CA4' }}
+                                        onClick={() => handleSendQuoteLink(b)}
+                                      >
+                                        {copiedQuoteId === b.id ? '✓ Quote Link Copied!' : '🔗 Copy Quote Link'}
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
-                      </td>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
 
-                      <td style={{ padding: '12px 14px', fontWeight: 800 }}>
-                        <div style={{ fontSize: '1rem', color: '#d97706' }}>{formatPrice(b.totalAmountUSD)}</div>
-                        <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 400 }}>
-                          Wholesale: ${b.wholesaleCostUSD} • Net: +${b.markupAmountUSD}
-                        </div>
-                      </td>
-
-                      <td style={{ padding: '12px 14px' }}>
-                        <select
-                          value={b.status}
-                          onChange={e => {
-                            const newStatus = e.target.value as HolidayBookingStatus;
-                            const isMongo = /^[a-f0-9]{24}$/i.test(String(b.id));
-                            if (isMongo) {
-                              bookingsApi.updateStatus(b.id, newStatus, 'Status updated by Super Admin').then(() => {
-                                adminApi.allBookings({ limit: 100 }).then(r => setAdminHolidayBookings(r.data || [])).catch(() => {});
-                              }).catch(() => {});
-                            } else {
-                              updateHolidayBookingStatus(b.bookingReference, newStatus, 'Status updated by Super Admin');
-                            }
-                          }}
-                          style={{
-                            padding: '4px 8px',
-                            borderRadius: '4px',
-                            border: '1px solid var(--border-color)',
-                            background: b.status === 'confirmed' ? 'rgba(16,185,129,0.1)' : b.status === 'quote_sent' ? 'rgba(59,130,246,0.1)' : 'var(--bg-card-subtle)',
-                            color: b.status === 'confirmed' ? '#10b981' : b.status === 'quote_sent' ? '#3b82f6' : 'var(--text-main)',
-                            fontSize: '0.8rem',
-                            fontWeight: 700
-                          }}
-                        >
-                          <option value="inquiry_received">Inquiry Received</option>
-                          <option value="customizing">Customizing Plan</option>
-                          <option value="quote_sent">Quote Sent</option>
-                          <option value="confirmed">Confirmed & Paid</option>
-                          <option value="completed">Completed (Trip Done)</option>
-                          <option value="cancelled">Cancelled</option>
-                        </select>
-                      </td>
-
-                      <td style={{ padding: '12px 14px' }}>
-                        <a
-                          href={`https://wa.me/${b.customerPhone.replace(/[^0-9]/g, '')}?text=Hello%20${encodeURIComponent(b.customerName)}%2C%20following%20up%20on%20your%20Thomas%20Cook%20Holiday%20Booking%20%23${b.bookingReference}%20for%20${encodeURIComponent(b.packageTitle)}%21`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{ background: '#25D366', color: '#fff', padding: '4px 8px', borderRadius: '4px', textDecoration: 'none', fontSize: '0.75rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                        >
-                          <MessageSquare size={12} /> WhatsApp
-                        </a>
-                      </td>
-                    </tr>
+            {/* ── TABLE VIEW ── */}
+            {kanbanViewMode === 'table' && (
+              <>
+                {/* Status Filter */}
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: '1rem' }}>
+                  {['all', 'inquiry_received', 'customizing', 'quote_sent', 'confirmed', 'completed', 'cancelled'].map(st => (
+                    <button
+                      key={st}
+                      className={`btn btn-sm ${holidayBookingStatusFilter === st ? 'btn-primary' : 'btn-secondary'}`}
+                      style={holidayBookingStatusFilter === st ? { background: '#d97706', borderColor: '#d97706' } : {}}
+                      onClick={() => setHolidayBookingStatusFilter(st)}
+                    >
+                      {st === 'all' ? 'All' : st.replace(/_/g, ' ').toUpperCase()}
+                    </button>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </div>
+
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
+                    <thead>
+                      <tr style={{ background: 'var(--bg-card-subtle)', textAlign: 'left', borderBottom: '1px solid var(--border-color)' }}>
+                        <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Booking Ref</th>
+                        <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Package & Destination</th>
+                        <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Customer & Contact</th>
+                        <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Schedule & Pax</th>
+                        <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Revenue Breakdown</th>
+                        <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Booking Status</th>
+                        <th style={{ padding: '10px 14px', color: 'var(--text-muted)' }}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredHolidayBookings.map(b => (
+                        <tr key={b.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                          <td style={{ padding: '12px 14px', fontWeight: 800, color: '#d97706' }}>
+                            {b.bookingReference}
+                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 400 }}>{b.createdAt}</div>
+                          </td>
+
+                          <td style={{ padding: '12px 14px' }}>
+                            <div style={{ fontWeight: 700, color: 'var(--text-heading)' }}>{b.packageTitle}</div>
+                            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>📍 {b.destination}</div>
+                            <span style={{ fontSize: '0.68rem', fontWeight: 700, padding: '2px 6px', borderRadius: 10, background: b.destinationType === 'domestic' ? 'rgba(5,150,105,0.1)' : 'rgba(217,119,6,0.1)', color: b.destinationType === 'domestic' ? '#059669' : '#d97706' }}>
+                              {b.destinationType === 'domestic' ? '🇮🇳 Domestic' : '🌍 International'}
+                            </span>
+                          </td>
+
+                          <td style={{ padding: '12px 14px' }}>
+                            <div style={{ fontWeight: 700 }}>{b.customerName}</div>
+                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{b.customerEmail}</div>
+                            <div style={{ fontSize: '0.72rem', color: 'var(--brand-blue)' }}>{b.customerPhone}</div>
+                          </td>
+
+                          <td style={{ padding: '12px 14px' }}>
+                            <div style={{ fontWeight: 700 }}>{b.travelDate}</div>
+                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Ex-{b.departureCity}</div>
+                            <div style={{ fontSize: '0.75rem', color: 'var(--text-main)', marginTop: 2 }}>
+                              {b.paxAdults} Adults {b.paxChildren > 0 ? `+ ${b.paxChildren} Kids` : ''} ({b.selectedHotelTier})
+                            </div>
+                          </td>
+
+                          <td style={{ padding: '12px 14px', fontWeight: 800 }}>
+                            <div style={{ fontSize: '1rem', color: '#d97706' }}>{formatPrice(b.totalAmountUSD)}</div>
+                            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 400 }}>
+                              Wholesale: ${b.wholesaleCostUSD} • Net: +${b.markupAmountUSD}
+                            </div>
+                          </td>
+
+                          <td style={{ padding: '12px 14px' }}>
+                            <select
+                              value={b.status}
+                              onChange={e => {
+                                const newStatus = e.target.value as HolidayBookingStatus;
+                                const isMongo = /^[a-f0-9]{24}$/i.test(String(b.id));
+                                if (isMongo) {
+                                  bookingsApi.updateStatus(b.id, newStatus, 'Status updated by Super Admin').then(() => {
+                                    adminApi.allBookings({ limit: 100 }).then(r => setAdminHolidayBookings(r.data || [])).catch(() => {});
+                                  }).catch(() => {});
+                                } else {
+                                  updateHolidayBookingStatus(b.bookingReference, newStatus, 'Status updated by Super Admin');
+                                }
+                              }}
+                              style={{
+                                padding: '4px 8px',
+                                borderRadius: '4px',
+                                border: '1px solid var(--border-color)',
+                                background: b.status === 'confirmed' ? 'rgba(16,185,129,0.1)' : b.status === 'quote_sent' ? 'rgba(59,130,246,0.1)' : 'var(--bg-card-subtle)',
+                                color: b.status === 'confirmed' ? '#10b981' : b.status === 'quote_sent' ? '#3b82f6' : 'var(--text-main)',
+                                fontSize: '0.8rem',
+                                fontWeight: 700
+                              }}
+                            >
+                              <option value="inquiry_received">Inquiry Received</option>
+                              <option value="customizing">Customizing Plan</option>
+                              <option value="quote_sent">Quote Sent</option>
+                              <option value="confirmed">Confirmed & Paid</option>
+                              <option value="completed">Completed (Trip Done)</option>
+                              <option value="cancelled">Cancelled</option>
+                            </select>
+                          </td>
+
+                          <td style={{ padding: '12px 14px' }}>
+                            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                              <a
+                                href={`https://wa.me/${b.customerPhone.replace(/[^0-9]/g, '')}?text=Hello%20${encodeURIComponent(b.customerName)}%2C%20following%20up%20on%20your%20TravelPulse%20Holiday%20Booking%20%23${b.bookingReference}%20for%20${encodeURIComponent(b.packageTitle)}%21`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{ background: '#25D366', color: '#fff', padding: '4px 8px', borderRadius: '4px', textDecoration: 'none', fontSize: '0.75rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                              >
+                                <MessageSquare size={12} /> WhatsApp
+                              </a>
+                              <button
+                                className="btn btn-sm btn-secondary"
+                                style={{ fontSize: '0.72rem', padding: '4px 7px' }}
+                                onClick={() => handleDownloadVoucherPDF(b)}
+                              >
+                                📄 Voucher
+                              </button>
+                              <button
+                                className="btn btn-sm btn-primary"
+                                style={{ fontSize: '0.72rem', padding: '4px 7px', background: copiedQuoteId === b.id ? '#198754' : '#0F4CA4', borderColor: copiedQuoteId === b.id ? '#198754' : '#0F4CA4' }}
+                                onClick={() => handleSendQuoteLink(b)}
+                              >
+                                {copiedQuoteId === b.id ? '✓ Copied' : '🔗 Quote Link'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Sub-section C: Holiday Packages Catalog Management */}
@@ -2243,7 +2685,8 @@ export const SuperAdminPanel: React.FC = () => {
                     { key: 'pricing', label: '2. Pricing & Hotels' },
                     { key: 'media', label: '3. Media & Gallery' },
                     { key: 'inclusions', label: '4. Highlights & Inclusions' },
-                    { key: 'itinerary', label: `5. Day Itinerary (${(newHolidayForm.days || []).length} Days)` }
+                    { key: 'itinerary', label: `5. Day Itinerary (${(newHolidayForm.days || []).length} Days)` },
+                    { key: 'departures', label: `6. Departures (${(newHolidayForm.departures || []).length})` }
                   ].map(tab => (
                     <button
                       key={tab.key}
@@ -2802,6 +3245,143 @@ export const SuperAdminPanel: React.FC = () => {
                           </div>
                         ))}
                       </div>
+                    </div>
+                  )}
+
+                  {/* TAB 6: FIXED DEPARTURES */}
+                  {builderTab === 'departures' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div>
+                          <div style={{ fontWeight: 800, fontSize: '0.9rem', color: 'var(--text-heading)' }}>
+                            Fixed Departure Dates & Seat Inventory
+                          </div>
+                          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                            Add scheduled group departure dates. Leave empty for flexible / on-demand packages.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => {
+                            const nextDate = new Date();
+                            nextDate.setDate(nextDate.getDate() + 30 + (newHolidayForm.departures || []).length * 14);
+                            setNewHolidayForm({
+                              ...newHolidayForm,
+                              departures: [
+                                ...(newHolidayForm.departures || []),
+                                { date: nextDate.toISOString().split('T')[0], seatsTotal: 20, seatsBooked: 0 }
+                              ]
+                            });
+                          }}
+                        >
+                          <Plus size={14} /> Add Departure
+                        </button>
+                      </div>
+
+                      {(newHolidayForm.departures || []).length === 0 ? (
+                        <div style={{
+                          padding: '1.5rem',
+                          textAlign: 'center',
+                          borderRadius: 12,
+                          border: '1px dashed var(--border-color)',
+                          color: 'var(--text-muted)',
+                          fontSize: '0.82rem'
+                        }}>
+                          No fixed departure slots configured yet. Click "+ Add Departure" to schedule fixed dates.
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', maxHeight: 320, overflowY: 'auto' }}>
+                          {(newHolidayForm.departures || []).map((dep, idx) => {
+                            const seatsLeft = Math.max(0, (dep.seatsTotal || 0) - (dep.seatsBooked || 0));
+                            return (
+                              <div key={idx} style={{
+                                display: 'grid',
+                                gridTemplateColumns: '1.3fr 0.8fr 0.8fr 1fr auto',
+                                gap: '0.5rem',
+                                alignItems: 'center',
+                                padding: '0.65rem',
+                                borderRadius: 10,
+                                background: 'var(--bg-card-subtle)',
+                                border: '1px solid var(--border-color)'
+                              }}>
+                                <div>
+                                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: 700 }}>Departure Date</div>
+                                  <input
+                                    type="date"
+                                    className="form-input"
+                                    style={{ fontSize: '0.8rem', padding: '4px 6px' }}
+                                    value={dep.date ? String(dep.date).split('T')[0] : ''}
+                                    onChange={e => {
+                                      const next = [...(newHolidayForm.departures || [])];
+                                      next[idx] = { ...next[idx], date: e.target.value };
+                                      setNewHolidayForm({ ...newHolidayForm, departures: next });
+                                    }}
+                                  />
+                                </div>
+                                <div>
+                                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: 700 }}>Total Seats</div>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    className="form-input"
+                                    style={{ fontSize: '0.8rem', padding: '4px 6px' }}
+                                    value={dep.seatsTotal ?? 20}
+                                    onChange={e => {
+                                      const next = [...(newHolidayForm.departures || [])];
+                                      next[idx] = { ...next[idx], seatsTotal: Number(e.target.value) || 0 };
+                                      setNewHolidayForm({ ...newHolidayForm, departures: next });
+                                    }}
+                                  />
+                                </div>
+                                <div>
+                                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: 700 }}>Booked ({seatsLeft} left)</div>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    className="form-input"
+                                    style={{ fontSize: '0.8rem', padding: '4px 6px' }}
+                                    value={dep.seatsBooked ?? 0}
+                                    onChange={e => {
+                                      const next = [...(newHolidayForm.departures || [])];
+                                      next[idx] = { ...next[idx], seatsBooked: Number(e.target.value) || 0 };
+                                      setNewHolidayForm({ ...newHolidayForm, departures: next });
+                                    }}
+                                  />
+                                </div>
+                                <div>
+                                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: 700 }}>Price Override ($)</div>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    placeholder="Optional"
+                                    className="form-input"
+                                    style={{ fontSize: '0.8rem', padding: '4px 6px' }}
+                                    value={dep.priceOverride ?? ''}
+                                    onChange={e => {
+                                      const next = [...(newHolidayForm.departures || [])];
+                                      next[idx] = { ...next[idx], priceOverride: e.target.value ? Number(e.target.value) : undefined };
+                                      setNewHolidayForm({ ...newHolidayForm, departures: next });
+                                    }}
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-secondary"
+                                  style={{ color: '#ef4444', marginTop: 14, padding: '4px 8px' }}
+                                  onClick={() => {
+                                    const next = (newHolidayForm.departures || []).filter((_, i) => i !== idx);
+                                    setNewHolidayForm({ ...newHolidayForm, departures: next });
+                                  }}
+                                  title="Remove departure"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
 

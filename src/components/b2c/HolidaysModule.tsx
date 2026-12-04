@@ -174,6 +174,59 @@ export const HolidaysModule: React.FC = () => {
     }
   }, [selectedPackage?.id]);
 
+  // Quote Link Hydration (?quote=BOOKING_REF)
+  const quoteHandledRef = useRef<string | null>(null);
+  useEffect(() => {
+    const quoteRef = new URLSearchParams(window.location.search).get('quote');
+    if (!quoteRef || quoteHandledRef.current === quoteRef) return;
+    quoteHandledRef.current = quoteRef;
+
+    const hydrateFromBooking = async () => {
+      let b: any = null;
+      try {
+        const res = await bookingsApi.track(quoteRef);
+        if (res.success && res.data) b = res.data;
+      } catch { /* fallback to local */ }
+
+      if (!b) {
+        b = holidayBookings.find(hb => hb.bookingReference === quoteRef);
+      }
+      if (!b) return;
+
+      const pkgId = typeof b.packageId === 'object' ? (b.packageId?._id || b.packageId?.id) : b.packageId;
+      let pkg = holidayPackages.find(p => p.id === pkgId || p.title === b.packageTitle);
+      if (!pkg && pkgId) {
+        try {
+          const pRes = await packagesApi.getById(pkgId);
+          if (pRes.success && pRes.data) {
+            const p: any = pRes.data;
+            pkg = { ...p, id: p._id || p.id } as HolidayPackage;
+          }
+        } catch {}
+      }
+      if (!pkg) return;
+
+      if (b.customerName) setDrawerCustomerName(b.customerName);
+      if (b.customerEmail) setDrawerCustomerEmail(b.customerEmail);
+      if (b.customerPhone) setDrawerCustomerPhone(b.customerPhone);
+      if (b.travelDateFrom) setDrawerTravelDate(new Date(b.travelDateFrom).toISOString().split('T')[0]);
+      else if (b.travelDate) setDrawerTravelDate(b.travelDate);
+      if (b.adults || b.paxAdults) setDrawerAdults(b.adults ?? b.paxAdults);
+      if (b.children !== undefined || b.paxChildren !== undefined) setDrawerChildren(b.children ?? b.paxChildren ?? 0);
+      if (b.departureCitySelected || b.departureCity) setDrawerDepartureCity(b.departureCitySelected || b.departureCity);
+      const tierRaw = b.hotelTierSelected || b.selectedHotelTier;
+      if (tierRaw === 'standard' || tierRaw === 'Comfort') setDrawerHotelTier('Comfort');
+      else if (tierRaw === 'luxury' || tierRaw === 'Luxury 5-Star') setDrawerHotelTier('Luxury 5-Star');
+      else setDrawerHotelTier('Superior');
+
+      setSelectedPackage(pkg);
+      setBookingSuccessRef(b.bookingRef || b.bookingReference || quoteRef);
+      toast.show(`Loaded personalized quote #${quoteRef}`, 'success');
+    };
+
+    hydrateFromBooking();
+  }, [holidayPackages]);
+
   // Tracking lookup state
   const [trackRefInput, setTrackRefInput] = useState('');
   const [trackLookupResult, setTrackLookupResult] = useState<any | null | 'not_found'>(null);
@@ -506,6 +559,148 @@ export const HolidaysModule: React.FC = () => {
     doc.save(`TravelPulse_Itinerary_${selectedPackage.id}.pdf`);
   };
 
+  // Customer Booking Confirmation Voucher PDF Generator (jsPDF)
+  const handleDownloadVoucherPDF = () => {
+    if (!selectedPackage || !bookingSuccessRef) return;
+    const doc = new jsPDF();
+    const totalAmount = calculateDrawerTotalPrice(selectedPackage);
+    const customerName = drawerCustomerName.trim() || 'Guest Traveler';
+    const customerEmail = drawerCustomerEmail.trim() || callbackEmail || '—';
+    const customerPhone = drawerCustomerPhone || callbackPhone || '—';
+
+    // Header banner
+    doc.setFillColor(15, 76, 164);
+    doc.rect(0, 0, 210, 40, 'F');
+    doc.setFillColor(254, 233, 0);
+    doc.rect(0, 40, 210, 3, 'F');
+
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(16);
+    doc.setFont('helvetica', 'bold');
+    doc.text('TravelPulse INDIA — BOOKING CONFIRMATION VOUCHER', 14, 18);
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'normal');
+    doc.text(
+      `Official Holiday Reservation | 24x7 Support Helpline: ${adminHolidayConfig.supportHelpline}`,
+      14,
+      29
+    );
+
+    // Booking Reference Banner
+    doc.setFillColor(240, 247, 255);
+    doc.rect(14, 49, 182, 18, 'F');
+    doc.setTextColor(15, 76, 164);
+    doc.setFontSize(11);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`BOOKING REFERENCE: ${bookingSuccessRef}`, 20, 60);
+    doc.setFontSize(9);
+    doc.setTextColor(25, 135, 84);
+    doc.text('STATUS: CONFIRMED / RECEIVED', 140, 60);
+
+    let yPos = 78;
+
+    // Traveler Details
+    doc.setTextColor(15, 76, 164);
+    doc.setFontSize(10);
+    doc.setFont('helvetica', 'bold');
+    doc.text('TRAVELER DETAILS', 14, yPos);
+    doc.setDrawColor(215, 218, 224);
+    doc.line(14, yPos + 3, 196, yPos + 3);
+    yPos += 10;
+
+    doc.setTextColor(36, 38, 45);
+    doc.setFontSize(9);
+    const travelerRows: [string, string][] = [
+      ['Primary Traveler:', customerName],
+      ['Email Address:', customerEmail],
+      ['Phone Number:', customerPhone],
+      ['Passengers:', `${drawerAdults} Adult(s)${drawerChildren > 0 ? `, ${drawerChildren} Child(ren)` : ''}`],
+    ];
+    travelerRows.forEach(([label, val]) => {
+      doc.setFont('helvetica', 'bold');
+      doc.text(label, 14, yPos);
+      doc.setFont('helvetica', 'normal');
+      doc.text(val, 62, yPos);
+      yPos += 7;
+    });
+
+    yPos += 5;
+
+    // Package & Schedule Details
+    doc.setTextColor(15, 76, 164);
+    doc.setFontSize(10);
+    doc.setFont('helvetica', 'bold');
+    doc.text('PACKAGE & TRAVEL SCHEDULE', 14, yPos);
+    doc.line(14, yPos + 3, 196, yPos + 3);
+    yPos += 10;
+
+    doc.setTextColor(36, 38, 45);
+    doc.setFontSize(9);
+    const pkgRows: [string, string][] = [
+      ['Holiday Package:', selectedPackage.title],
+      ['Destination:', selectedPackage.destination],
+      ['Duration:', `${selectedPackage.durationDays} Days / ${selectedPackage.durationNights || selectedPackage.durationDays - 1} Nights`],
+      ['Travel Date:', drawerTravelDate],
+      ['Departure Hub:', `Ex-${drawerDepartureCity}`],
+      ['Hotel Tier:', drawerHotelTier],
+    ];
+    pkgRows.forEach(([label, val]) => {
+      doc.setFont('helvetica', 'bold');
+      doc.text(label, 14, yPos);
+      doc.setFont('helvetica', 'normal');
+      doc.text(doc.splitTextToSize(val, 130), 62, yPos);
+      yPos += 7;
+    });
+
+    yPos += 5;
+
+    // Total Amount Box
+    doc.setFillColor(15, 76, 164);
+    doc.rect(14, yPos, 182, 16, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text('TOTAL PACKAGE AMOUNT:', 20, yPos + 10);
+    doc.setTextColor(254, 233, 0);
+    doc.text(`USD ${totalAmount.toLocaleString()}`, 145, yPos + 10);
+    yPos += 25;
+
+    // Key Inclusions
+    doc.setTextColor(15, 76, 164);
+    doc.setFontSize(9.5);
+    doc.setFont('helvetica', 'bold');
+    doc.text('INCLUDED IN YOUR BOOKING', 14, yPos);
+    yPos += 6;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(86, 94, 115);
+    const incs = (selectedPackage.inclusions && selectedPackage.inclusions.length > 0
+      ? selectedPackage.inclusions
+      : [
+          'Accommodation in verified quality hotels',
+          'Daily breakfast & select meals as per itinerary',
+          'All airport transfers & sightseeing in AC vehicles',
+          'Dedicated TravelPulse Tour Manager assistance',
+        ]
+    ).slice(0, 6);
+    incs.forEach(inc => {
+      doc.text(`• ${inc}`, 16, yPos);
+      yPos += 5.5;
+    });
+
+    // Footer
+    doc.setFontSize(7.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text(
+      `TravelPulse India | Customer Booking Voucher | Support: ${adminHolidayConfig.supportHelpline}`,
+      14,
+      283
+    );
+    doc.text(`Issued: ${new Date().toLocaleString('en-IN')}`, 14, 288);
+
+    doc.save(`TravelPulse_Voucher_${bookingSuccessRef}.pdf`);
+  };
+
   // Lookup existing booking (backend first, local fallback)
   const handleTrackLookup = async () => {
     const ref = trackRefInput.trim();
@@ -617,7 +812,7 @@ export const HolidaysModule: React.FC = () => {
             <button
               className="btn btn-sm"
               style={{ background: '#FEE900', color: '#0F4CA4', fontWeight: 800, borderRadius: 100, border: 'none', padding: '0.5rem 1.25rem' }}
-              onClick={handleDownloadItineraryPDF}
+              onClick={handleDownloadVoucherPDF}
             >
               <Download size={14} /> Download Voucher PDF
             </button>
@@ -2077,78 +2272,98 @@ export const HolidaysModule: React.FC = () => {
                     justifyContent: 'space-between',
                     padding: 0,
                     overflow: 'hidden',
-                    borderRadius: 16,
-                    border: '0.8px solid #EDEEF1',
-                    boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-                    transition: 'all 0.2s ease',
+                    borderRadius: 22,
+                    border: '1px solid var(--border-color)',
+                    background: 'var(--bg-card)',
+                    boxShadow: '0 6px 20px rgba(15, 23, 42, 0.06)',
+                    transition: 'transform 0.18s ease, box-shadow 0.18s ease',
                     cursor: 'pointer'
                   }}
                   onClick={() => setSelectedPackage(pkg)}
                 >
-                  {/* Card Media Section */}
-                  <div style={{ position: 'relative', height: 210, width: '100%', overflow: 'hidden' }}>
+                  {/* Card Media Section (Atlys Editorial Scrim + 3-Col Micro-Specs) */}
+                  <div style={{ position: 'relative', height: 235, width: '100%', overflow: 'hidden' }}>
                     <img
                       src={pkg.heroImage}
                       alt={pkg.title}
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                     />
-                    
+                    <div style={{
+                      position: 'absolute',
+                      inset: 0,
+                      background: 'linear-gradient(180deg, rgba(15,23,42,0.08) 35%, rgba(15,23,42,0.88) 100%)'
+                    }} />
+
                     {/* Top Ribbons */}
-                    <div style={{ position: 'absolute', top: 12, left: 12, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {pkg.isBestSeller && (
-                        <span style={{ fontSize: '0.7rem', fontWeight: 800, background: '#0F4CA4', color: '#fff', padding: '3px 8px', borderRadius: 4 }}>
-                          RECOMMENDED
-                        </span>
-                      )}
-                      {pkg.isTrending && (
-                        <span style={{ fontSize: '0.7rem', fontWeight: 800, background: '#FF7700', color: '#fff', padding: '3px 8px', borderRadius: 4 }}>
-                          TRENDING NOW
-                        </span>
-                      )}
+                    <div style={{ position: 'absolute', top: 12, left: 12, right: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {pkg.isBestSeller && (
+                          <span style={{ fontSize: '0.68rem', fontWeight: 800, background: '#0F4CA4', color: '#fff', padding: '4px 10px', borderRadius: 100 }}>
+                            ★ RECOMMENDED
+                          </span>
+                        )}
+                        {pkg.isTrending && (
+                          <span style={{ fontSize: '0.68rem', fontWeight: 800, background: '#6d28d9', color: '#fff', padding: '4px 10px', borderRadius: 100 }}>
+                            🔥 TRENDING
+                          </span>
+                        )}
+                      </div>
+                      <span style={{ fontSize: '0.7rem', fontWeight: 800, background: 'rgba(15,23,42,0.7)', backdropFilter: 'blur(6px)', color: '#FEE900', padding: '4px 9px', borderRadius: 100, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        <Star size={11} fill="#FEE900" color="#FEE900" /> {(pkg.rating ?? 4.5).toFixed(1)}
+                      </span>
                     </div>
 
-                    {/* Bottom Duration & Hub Tag */}
-                    <div style={{ position: 'absolute', bottom: 10, left: 10, right: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ background: 'rgba(36, 38, 45, 0.85)', color: '#fff', fontSize: '0.72rem', padding: '3px 8px', borderRadius: 4, fontWeight: 700 }}>
-                        {pkg.durationNights || pkg.durationDays - 1}N / {pkg.durationDays}D
-                      </span>
-                      <span style={{ background: 'rgba(36, 38, 45, 0.85)', color: '#FEE900', fontSize: '0.72rem', padding: '3px 8px', borderRadius: 4, fontWeight: 700 }}>
-                        Ex-{selectedDepartureCity}
-                      </span>
+                    {/* Bottom 3-Column Micro-Spec Overlay */}
+                    <div style={{ position: 'absolute', bottom: 12, left: 14, right: 14, color: '#fff' }}>
+                      <div style={{ fontSize: '0.7rem', fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#FEE900', marginBottom: 6 }}>
+                        {pkg.destination}
+                      </div>
+                      <div style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr 1fr',
+                        gap: 6,
+                        borderTop: '1px solid rgba(255,255,255,0.22)',
+                        paddingTop: 6,
+                        fontSize: '0.66rem'
+                      }}>
+                        <div>
+                          <div style={{ color: 'rgba(255,255,255,0.65)', fontWeight: 600 }}>DURATION</div>
+                          <div style={{ fontWeight: 800 }}>{pkg.durationNights || pkg.durationDays - 1}N / {pkg.durationDays}D</div>
+                        </div>
+                        <div>
+                          <div style={{ color: 'rgba(255,255,255,0.65)', fontWeight: 600 }}>DEPARTURE</div>
+                          <div style={{ fontWeight: 800 }}>Ex-{selectedDepartureCity}</div>
+                        </div>
+                        <div>
+                          <div style={{ color: 'rgba(255,255,255,0.65)', fontWeight: 600 }}>TYPE</div>
+                          <div style={{ fontWeight: 800 }}>{pkg.category || 'Curated'}</div>
+                        </div>
+                      </div>
                     </div>
                   </div>
 
                   {/* Card Body */}
-                  <div style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem', flex: 1 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '0.75rem', color: '#0F4CA4', fontWeight: 800, textTransform: 'uppercase' }}>
-                        {pkg.destination}
-                      </span>
-                      <span style={{ fontSize: '0.72rem', color: '#FF7700', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 3 }}>
-                        <Star size={12} fill="#FF7700" color="#FF7700" /> {(pkg.rating ?? 4.5).toFixed(1)} ({pkg.reviewCount ?? 120})
-                      </span>
-                    </div>
-
-                    <h4 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#24262D', lineHeight: 1.35 }}>
+                  <div style={{ padding: '1.15rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.7rem', flex: 1 }}>
+                    <h4 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-heading)', lineHeight: 1.35 }}>
                       {pkg.title}
                     </h4>
 
                     {/* Route Night Breakdown Chips */}
-                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                       {pkg.days.slice(0, 3).map((d, i) => (
-                        <span key={i} style={{ background: '#F6F7F9', color: '#565E73', fontSize: '0.7rem', fontWeight: 600, padding: '2px 6px', borderRadius: 4 }}>
+                        <span key={i} style={{ background: 'var(--bg-card-subtle)', color: 'var(--text-muted)', border: '1px solid var(--border-color)', fontSize: '0.7rem', fontWeight: 600, padding: '2px 8px', borderRadius: 20 }}>
                           1N {d.destination}
                         </span>
                       ))}
                       {pkg.days.length > 3 && (
-                        <span style={{ background: '#F6F7F9', color: '#565E73', fontSize: '0.7rem', fontWeight: 600, padding: '2px 6px', borderRadius: 4 }}>
+                        <span style={{ background: 'var(--bg-card-subtle)', color: 'var(--text-muted)', border: '1px solid var(--border-color)', fontSize: '0.7rem', fontWeight: 600, padding: '2px 8px', borderRadius: 20 }}>
                           +{pkg.days.length - 3} more
                         </span>
                       )}
                     </div>
 
                     {/* Inclusions Row */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, borderTop: '1px solid #EDEEF1', paddingTop: 8, fontSize: '0.7rem', color: '#565E73' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', borderTop: '1px solid var(--border-color)', paddingTop: 8, fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                       {(pkg.inclusions || []).slice(0, 4).map((inc, i) => (
                         <span key={i} title={inc}>
                           {i === 0 ? '✈️' : i === 1 ? '🏨' : i === 2 ? '📸' : '🍽️'} {inc.split(' ').slice(0, 2).join(' ')}
@@ -2166,31 +2381,31 @@ export const HolidaysModule: React.FC = () => {
                   </div>
 
                   {/* Card Footer: Pricing & Action Button */}
-                  <div style={{ padding: '1rem 1.25rem', borderTop: '1px solid #EDEEF1', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#FFFFFF' }}>
+                  <div style={{ padding: '0.95rem 1.25rem', borderTop: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-card-subtle)' }}>
                     <div>
                       <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                        <span style={{ fontSize: '0.78rem', color: '#667085', textDecoration: 'line-through' }}>
+                        <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)', textDecoration: 'line-through' }}>
                           {formatPrice(strikethroughPrice)}
                         </span>
-                        <span style={{ background: 'rgba(25, 135, 84, 0.1)', color: '#198754', fontWeight: 800, fontSize: '0.72rem', padding: '1px 5px', borderRadius: 4 }}>
+                        <span style={{ background: 'rgba(16, 185, 129, 0.14)', color: '#059669', fontWeight: 800, fontSize: '0.7rem', padding: '1px 6px', borderRadius: 20 }}>
                           {pkg.discountPercent || 8}% OFF
                         </span>
                       </div>
-                      <div style={{ fontSize: '1.45rem', fontWeight: 900, color: '#0F4CA4', lineHeight: 1 }}>
+                      <div style={{ fontSize: '1.4rem', fontWeight: 900, color: '#0F4CA4', lineHeight: 1.1 }}>
                         {formatPrice(sellingPrice)}
                       </div>
-                      <div style={{ fontSize: '0.68rem', color: '#667085' }}>Per adult</div>
+                      <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>Per adult · On-time guarantee</div>
                     </div>
 
                     <button
                       className="btn btn-sm btn-primary"
-                      style={{ background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, fontWeight: 800, padding: '0.5rem 1.25rem', display: 'flex', alignItems: 'center', gap: 4 }}
+                      style={{ background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, fontWeight: 800, padding: '0.55rem 1.2rem', display: 'flex', alignItems: 'center', gap: 4 }}
                       onClick={e => {
                         e.stopPropagation();
                         setSelectedPackage(pkg);
                       }}
                     >
-                      View Details <ArrowRight size={13} />
+                      Explore <ArrowRight size={13} />
                     </button>
                   </div>
                 </div>

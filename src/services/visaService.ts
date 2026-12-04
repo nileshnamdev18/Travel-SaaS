@@ -6,6 +6,7 @@ import {
   DoorstepAddress,
   PassportOCRData
 } from '../types';
+import { visasApi, visaConfigApi } from './apiClient';
 
 // ======================== ATLYS INDIA INITIAL DATABASE SEED ========================
 
@@ -614,6 +615,7 @@ class VisaBackendService {
     const list = this.getDestinations();
     const updated = list.map(d => d.id === id ? { ...d, ...updates } : d);
     this.saveDestinations(updated);
+    visasApi.patch(id, updates).catch(err => console.warn('[visaService] backend patch failed:', err));
     return updated;
   }
 
@@ -621,6 +623,12 @@ class VisaBackendService {
     const list = this.getDestinations();
     const updated = [newDest, ...list];
     this.saveDestinations(updated);
+    visasApi.create(newDest).then(res => {
+      if (res.success && res.data?._id) {
+        const replaced = this.getDestinations().map(d => d.id === newDest.id ? { ...d, id: res.data._id } : d);
+        this.saveDestinations(replaced);
+      }
+    }).catch(err => console.warn('[visaService] backend create failed:', err));
     return updated;
   }
 
@@ -628,6 +636,7 @@ class VisaBackendService {
     const list = this.getDestinations();
     const updated = list.filter(d => d.id !== id);
     this.saveDestinations(updated);
+    visasApi.remove(id).catch(err => console.warn('[visaService] backend delete failed:', err));
     return updated;
   }
 
@@ -717,12 +726,65 @@ class VisaBackendService {
     return INITIAL_ADMIN_VISA_CONFIG;
   }
 
-  public saveAdminConfig(cfg: AdminVisaConfig): void {
+  public saveAdminConfig(cfg: AdminVisaConfig, pushToBackend = true): void {
     try {
       localStorage.setItem(this.STORAGE_KEY_CONFIG, JSON.stringify(cfg));
     } catch (e) {
       // ignore
     }
+    if (pushToBackend) {
+      visaConfigApi.update(cfg).catch(err => console.warn('[visaService] backend config update failed:', err));
+    }
+  }
+
+  public async syncFromBackend(): Promise<{ destinations: CountryVisaInfo[]; config: AdminVisaConfig }> {
+    let destinations = this.getDestinations();
+    let config = this.getAdminConfig();
+    try {
+      const [visasRes, cfgRes] = await Promise.allSettled([
+        visasApi.list(),
+        visaConfigApi.getPublic()
+      ]);
+      if (visasRes.status === 'fulfilled' && visasRes.value.success && Array.isArray(visasRes.value.data) && visasRes.value.data.length > 0) {
+        destinations = visasRes.value.data.map((d: any) => ({
+          ...d,
+          id: d._id || d.id,
+          bannerImage: d.bannerImage || d.heroImage || '',
+          popular: d.popular ?? true,
+          icaoRules: d.icaoRules || ['Plain white background, 300 DPI'],
+          options: (d.options || []).map((o: any, i: number) => ({
+            ...o,
+            id: o.id || o._id || `opt-${i}`,
+            validityDays: o.validityDays ?? 60,
+            maxStayDays: o.maxStayDays ?? 30,
+            entryType: o.entryType === 'Multiple' || o.entryType === 'Multiple Entry' ? 'Multiple' : 'Single',
+            processingTimeStandard: o.processingTimeStandard || o.processingTime || '3-5 Business Days',
+            platformFee: o.platformFee ?? config.globalPlatformFeeUSD
+          })),
+          requirements: (d.requirements || []).map((r: any, i: number) => ({
+            ...r,
+            id: r.id || r._id || `req-${i}`,
+            title: r.title || r.label || 'Passport Copy',
+            isRequired: r.isRequired ?? r.mandatory ?? true,
+            acceptedFormats: r.acceptedFormats || 'PDF, JPG'
+          }))
+        }));
+        this.saveDestinations(destinations);
+      }
+      if (cfgRes.status === 'fulfilled' && cfgRes.value.success && cfgRes.value.data) {
+        const c = cfgRes.value.data;
+        config = {
+          onTimeGuaranteeActive: c.onTimeGuaranteeActive ?? config.onTimeGuaranteeActive,
+          globalPlatformFeeUSD: c.globalPlatformFeeUSD ?? config.globalPlatformFeeUSD,
+          expressTurnaroundSurchargeUSD: c.expressTurnaroundSurchargeUSD ?? config.expressTurnaroundSurchargeUSD,
+          doorstepCourierFeeUSD: c.doorstepCourierFeeUSD ?? config.doorstepCourierFeeUSD,
+          supportHelpline: c.supportHelpline ?? config.supportHelpline,
+          whatsappSupportNumber: c.whatsappSupportNumber ?? config.whatsappSupportNumber
+        };
+        this.saveAdminConfig(config, false);
+      }
+    } catch { /* keep localStorage fallback */ }
+    return { destinations, config };
   }
 
   // Helper date calculator

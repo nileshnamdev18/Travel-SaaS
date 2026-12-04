@@ -317,12 +317,47 @@ export const configApi = {
     request<ApiResponse<ApiHolidayConfigAdmin>>('PUT', '/config/holiday', data, true)
 };
 
+export const visaConfigApi = {
+  getPublic: () => request<ApiResponse<any>>('GET', '/config/visa'),
+  update: (data: any) => request<ApiResponse<any>>('PUT', '/config/visa', data, true)
+};
+
 // ─── Payments ─────────────────────────────────────────────────────────────────
 export const paymentsApi = {
   createOrder: (bookingId: string) =>
     request<ApiResponse<{ orderId: string; amount: number; currency: string; key: string }>>('POST', '/payments/create-order', { bookingId }, true),
   verify: (bookingId: string) =>
     request<ApiResponse<ApiBooking>>('POST', '/payments/verify', { bookingId }, true)
+};
+
+// ─── Visas (Atlys e-Visa & Sticker Visa Engine) ───────────────────────────────
+export const visasApi = {
+  list: (params: { category?: string; search?: string } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.category && params.category !== 'all') qs.set('category', params.category);
+    if (params.search) qs.set('search', params.search);
+    return request<ApiResponse<any[]>>('GET', `/visas?${qs.toString()}`);
+  },
+  getById: (id: string) => request<ApiResponse<any>>('GET', `/visas/${id}`),
+  create: (data: any) => request<ApiResponse<any>>('POST', '/visas', data, true),
+  patch: (id: string, data: any) => request<ApiResponse<any>>('PATCH', `/visas/${id}`, data, true),
+  remove: (id: string) => request<ApiResponse<void>>('DELETE', `/visas/${id}`, undefined, true),
+  parseMrz: (mrzLine1: string, mrzLine2: string, travelDate?: string) =>
+    request<ApiResponse<any>>('POST', '/visas/parse-mrz', { mrzLine1, mrzLine2, travelDate })
+};
+
+export const visaAppsApi = {
+  create: (data: any) => request<ApiResponse<any>>('POST', '/visa-applications', data),
+  track: (trackingId: string) => request<ApiResponse<any>>('GET', `/visa-applications/track/${encodeURIComponent(trackingId)}`),
+  pay: (id: string) => request<ApiResponse<any>>('POST', `/visa-applications/${id}/pay`, {}),
+  listAll: (params: { status?: string; flowType?: string } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.status && params.status !== 'all') qs.set('status', params.status);
+    if (params.flowType && params.flowType !== 'all') qs.set('flowType', params.flowType);
+    return request<ApiResponse<any[]>>('GET', `/visa-applications?${qs.toString()}`, undefined, true);
+  },
+  updateStatus: (id: string, data: { status?: string; courierAwb?: string; adminNotes?: string; note?: string }) =>
+    request<ApiResponse<any>>('PATCH', `/visa-applications/${id}/status`, data, true)
 };
 
 // ─── Health ────────────────────────────────────────────────────────────────────
