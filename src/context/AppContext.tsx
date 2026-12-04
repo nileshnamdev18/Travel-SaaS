@@ -374,6 +374,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }).catch(() => {
       // Offline fallback: already loaded from localStorage
     });
+    visaBackend.syncFromBackend().then(({ destinations, config }) => {
+      if (isMounted) {
+        setVisaDestinations(destinations);
+        setAdminVisaConfig(config);
+      }
+    }).catch(() => {
+      // Offline fallback: already loaded from localStorage
+    });
     return () => {
       isMounted = false;
     };

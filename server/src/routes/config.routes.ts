@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import { body, validationResult } from 'express-validator';
 import { AdminConfig } from '../models/AdminConfig.model';
+import { VisaConfig } from '../models/VisaConfig.model';
 import { authenticate, requireAdmin, AuthRequest } from '../middleware/auth.middleware';
 
 const router = Router();
@@ -75,6 +76,49 @@ router.put(
       res.json({ success: true, message: 'Config updated successfully', data: config });
     } catch {
       res.status(500).json({ success: false, message: 'Error updating config' });
+    }
+  }
+);
+
+// ─── GET /api/config/visa ─────────────────────────────────────────────────────
+router.get('/visa', async (_req, res: Response): Promise<void> => {
+  try {
+    let config = await VisaConfig.findOne({ key: 'visa_global_config' });
+    if (!config) config = await VisaConfig.create({ key: 'visa_global_config' });
+    res.json({ success: true, data: config });
+  } catch {
+    res.status(500).json({ success: false, message: 'Error fetching visa config' });
+  }
+});
+
+// ─── PUT /api/config/visa ─────────────────────────────────────────────────────
+router.put(
+  '/visa',
+  authenticate,
+  requireAdmin,
+  [
+    body('onTimeGuaranteeActive').optional().isBoolean(),
+    body('globalPlatformFeeUSD').optional().isFloat({ min: 0 }),
+    body('expressTurnaroundSurchargeUSD').optional().isFloat({ min: 0 }),
+    body('doorstepCourierFeeUSD').optional().isFloat({ min: 0 }),
+    body('supportHelpline').optional().trim(),
+    body('whatsappSupportNumber').optional().trim()
+  ],
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ success: false, errors: errors.array() });
+      return;
+    }
+    try {
+      const config = await VisaConfig.findOneAndUpdate(
+        { key: 'visa_global_config' },
+        { $set: { ...req.body, updatedBy: req.user!._id } },
+        { new: true, upsert: true, runValidators: true }
+      );
+      res.json({ success: true, message: 'Visa config updated successfully', data: config });
+    } catch {
+      res.status(500).json({ success: false, message: 'Error updating visa config' });
     }
   }
 );

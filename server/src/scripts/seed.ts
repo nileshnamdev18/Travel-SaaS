@@ -7,6 +7,9 @@ import mongoose from 'mongoose';
 import { User } from '../models/User.model';
 import { HolidayPackage } from '../models/HolidayPackage.model';
 import { AdminConfig } from '../models/AdminConfig.model';
+import { VisaDestination } from '../models/VisaDestination.model';
+import { VisaConfig } from '../models/VisaConfig.model';
+import { DEFAULT_SEED_VISAS } from '../routes/visa.routes';
 
 dotenv.config({ path: require('path').resolve(__dirname, '../../.env') });
 
@@ -1153,6 +1156,19 @@ export async function seedDatabase() {
       { upsert: true, new: true }
     );
     console.log('✅ Admin config seeded with dynamic marketing & pricing properties');
+
+    // Seed Visa Destinations (if empty) & Visa Global Config
+    const visaCount = await VisaDestination.countDocuments();
+    if (visaCount === 0) {
+      await VisaDestination.insertMany(DEFAULT_SEED_VISAS);
+      console.log(`✅ Seeded ${DEFAULT_SEED_VISAS.length} Visa destinations`);
+    }
+    await VisaConfig.findOneAndUpdate(
+      { key: 'visa_global_config' },
+      { $setOnInsert: { key: 'visa_global_config' } },
+      { upsert: true, new: true }
+    );
+    console.log('✅ Visa global config seeded');
 
     console.log('\n🎉 Seed complete!\n');
   } catch (err) {

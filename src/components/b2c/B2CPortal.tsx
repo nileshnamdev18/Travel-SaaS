@@ -19,7 +19,10 @@ import {
 type VerticalType = 'flights' | 'hotels' | 'visa' | 'holidays' | 'chatbot' | 'custom_trip';
 
 export const B2CPortal: React.FC = () => {
-  const [activeVertical, setActiveVertical] = useState<VerticalType>('flights');
+  const [activeVertical, setActiveVertical] = useState<VerticalType>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('quote') ? 'holidays' : 'flights';
+  });
 
   const services: { 
     id: VerticalType; 

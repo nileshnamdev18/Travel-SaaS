@@ -16,6 +16,7 @@ import uploadRoutes from './routes/upload.routes';
 import reviewRoutes from './routes/review.routes';
 import paymentRoutes from './routes/payment.routes';
 import leadRoutes from './routes/lead.routes';
+import { visaDestinationsRouter, visaApplicationsRouter } from './routes/visa.routes';
 
 dotenv.config();
 
@@ -50,6 +51,8 @@ export function createApp() {
   app.use('/api/config', configRoutes);
   app.use('/api/payments', paymentRoutes);
   app.use('/api/leads', leadRoutes);
+  app.use('/api/visas', visaDestinationsRouter);
+  app.use('/api/visa-applications', visaApplicationsRouter);
 
   app.get('/api/health', (_req, res) => {
     res.json({ success: true, message: 'TravelPulse API is running', mongoStatus: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected' });
