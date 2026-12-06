@@ -19,6 +19,8 @@ export interface IVisaApplicant {
   mrzLine1?: string;
   mrzLine2?: string;
   photoUploaded?: boolean;
+  passportScanUrl?: string;
+  photoUrl?: string;
 }
 
 export interface IVisaApplication extends Document {
@@ -33,6 +35,12 @@ export interface IVisaApplication extends Document {
   applicantEmail: string;
   applicantPhone: string;
   travelDate: string;
+  travelEndDate?: string;
+  travelPurpose?: string;
+  appointmentCity?: string;
+  appointmentDate?: string;
+  visitedRecently?: boolean;
+  professionType?: string;
   govFeeUSD: number;
   platformFeeUSD: number;
   courierFeeUSD: number;
@@ -42,6 +50,8 @@ export interface IVisaApplication extends Document {
   status: VisaAppStatus;
   guaranteedDeliveryDate: string;
   courierAwb?: string;
+  issuedVisaPdfUrl?: string;
+  rejectionReason?: string;
   doorstepAddress?: {
     fullName: string;
     phone: string;
@@ -77,7 +87,9 @@ const VisaApplicationSchema = new Schema<IVisaApplication>(
         gender: { type: String, enum: ['M', 'F', 'X'], default: 'M' },
         mrzLine1: String,
         mrzLine2: String,
-        photoUploaded: { type: Boolean, default: false }
+        photoUploaded: { type: Boolean, default: false },
+        passportScanUrl: String,
+        photoUrl: String
       }
     ],
     applicantName: { type: String, required: true },
@@ -85,6 +97,12 @@ const VisaApplicationSchema = new Schema<IVisaApplication>(
     applicantEmail: { type: String, required: true },
     applicantPhone: { type: String, required: true },
     travelDate: { type: String, required: true },
+    travelEndDate: String,
+    travelPurpose: String,
+    appointmentCity: String,
+    appointmentDate: String,
+    visitedRecently: Boolean,
+    professionType: String,
     govFeeUSD: { type: Number, default: 0 },
     platformFeeUSD: { type: Number, default: 0 },
     courierFeeUSD: { type: Number, default: 0 },
@@ -106,6 +124,8 @@ const VisaApplicationSchema = new Schema<IVisaApplication>(
     },
     guaranteedDeliveryDate: { type: String, default: '' },
     courierAwb: String,
+    issuedVisaPdfUrl: String,
+    rejectionReason: String,
     doorstepAddress: {
       fullName: String,
       phone: String,

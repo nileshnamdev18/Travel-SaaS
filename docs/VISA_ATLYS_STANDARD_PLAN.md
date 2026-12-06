@@ -89,3 +89,19 @@
 - `npm.cmd --prefix server run build` (server `tsc` — 0 errors)
 - `npm.cmd test` (frontend Vitest unit tests including ICAO MRZ parser & validity check tests)
 - `server/tests/smoke.test.ts` updated with Visa API coverage
+
+---
+
+### Phase 5 — Industry-Level Production Hardening (Next)
+1. **Real Image-to-MRZ OCR (`tesseract.js`):**
+   - Extract 2-line TD3 MRZ strings directly from uploaded passport bio-page images (JPG/PNG) in-browser with zero external API keys, clean noisy OCR characters (`O`/`0`, `<` fillers), and feed into `parsePassportMrz()`.
+   - Keep **Paste MRZ** and **Demo Passports** as instant fallbacks.
+2. **Persisted Document Uploads (Passport Scan + Biometric Photo):**
+   - Add `POST /api/visa-applications/upload-doc` (`multer`) to store uploaded passport scans & biometric photos, saving `passportScanUrl` and `photoUrl` on each applicant in `VisaApplication.model.ts`.
+   - Allow **Super Admin** to preview each applicant's uploaded passport scan & photo directly from the Visa Applications workbench.
+3. **Razorpay Visa Checkout Integration:**
+   - Add `POST /api/visa-applications/:id/create-order` and `POST /api/visa-applications/:id/verify-payment` (mirroring `payment.routes.ts`) with dev-mode fallback when Razorpay keys are not set.
+4. **Admin e-Visa Issuance & Timeline Audit:**
+   - Allow Admin to attach/upload `issuedVisaPdfUrl` on approval or `rejectionReason` on rejection, and render the full timestamped `timeline[]` on both the Customer Tracker and **My Trips**.
+5. **Expanded 10-Country Seed Catalog:**
+   - Seed 10 top Indian outbound destinations across all 4 categories (`instant_evisa`, `popular`, `sticker`, `on_arrival`): UAE, Vietnam, Singapore, Thailand, Indonesia (Bali), Sri Lanka, France (Schengen), Japan, UK, USA.

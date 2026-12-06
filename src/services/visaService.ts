@@ -648,8 +648,7 @@ class VisaBackendService {
     } catch (e) {
       // fallback
     }
-    this.saveApplications(INITIAL_ATLYS_APPLICATIONS);
-    return INITIAL_ATLYS_APPLICATIONS;
+    return [];
   }
 
   public saveApplications(apps: VisaApplicationRecord[]): void {
@@ -662,9 +661,9 @@ class VisaBackendService {
 
   public createApplication(app: Partial<VisaApplicationRecord>): VisaApplicationRecord {
     const apps = this.getApplications();
-    const trackingId = `ATLYS-IN-${Math.floor(100000 + Math.random() * 900000)}`;
+    const trackingId = app.trackingId || `VIS-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const newRecord: VisaApplicationRecord = {
-      id: `app-${Date.now()}`,
+      id: app.id || `app-${Date.now()}`,
       trackingId,
       applicantName: app.applicantName || 'Applicant',
       applicantEmail: app.applicantEmail || '',
@@ -674,7 +673,7 @@ class VisaBackendService {
       country: app.country || '',
       visaType: app.visaType || 'Tourist Visa',
       flowType: app.flowType || 'evisa',
-      status: 'docs_uploaded',
+      status: app.status || 'ocr_verified',
       submissionDate: new Date().toISOString().slice(0, 16).replace('T', ' '),
       estimatedCompletion: app.estimatedCompletion || this.calculateGuaranteedDate(3),
       guaranteedDeliveryDate: app.guaranteedDeliveryDate || this.calculateGuaranteedDate(app.flowType === 'sticker' ? 15 : 3),

@@ -100,3 +100,22 @@ export function parsePassportMrz(raw1: string, raw2: string, travelDate?: string
     sixMonthValidityWarning: checkSixMonthValidity(expiryDate, travelDate)
   };
 }
+
+/**
+ * Extracts 2-line ICAO TD3 MRZ from raw OCR text output (e.g. Tesseract.js).
+ */
+export function extractMrzFromOcrText(rawText: string, travelDate?: string): ClientParsedMrz | null {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map(l => l.toUpperCase().replace(/\s+/g, '').replace(/[^A-Z0-9<]/g, ''))
+    .filter(l => l.length >= 30);
+
+  for (let i = 0; i < lines.length - 1; i++) {
+    const l1 = lines[i];
+    const l2 = lines[i + 1];
+    if (l1.startsWith('P') && l1.includes('<<') && /\d{6}/.test(l2)) {
+      return parsePassportMrz(l1, l2, travelDate);
+    }
+  }
+  return null;
+}

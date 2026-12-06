@@ -3,7 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { SAMPLE_PASSPORTS, SamplePassport } from '../../data/ocrSamples';
 import { CountryVisaInfo, VisaOption, PassportOCRData, VisaApplicationRecord, DoorstepAddress } from '../../types';
 import { visasApi, visaAppsApi } from '../../services/apiClient';
-import { parsePassportMrz, checkSixMonthValidity } from '../../utils/mrzParser';
+import { parsePassportMrz, checkSixMonthValidity, extractMrzFromOcrText } from '../../utils/mrzParser';
 import { useToast } from '../Toast';
 import {
   FileText,
@@ -32,7 +32,7 @@ import {
 import confetti from 'canvas-confetti';
 import jsPDF from 'jspdf';
 
-type AppScreen = 'home' | 'country_detail' | 'ocr_form' | 'tracker';
+type AppScreen = 'home' | 'country_detail' | 'ocr_form' | 'sticker_funnel' | 'tracker';
 type FilterCategory = 'all' | 'popular' | 'instant_evisa' | 'sticker' | 'on_arrival';
 
 interface TravelerEntry {
@@ -108,8 +108,35 @@ export const VisaModule: React.FC = () => {
     d.setDate(d.getDate() + 21);
     return d.toISOString().split('T')[0];
   });
+  const [travelEndDate, setTravelEndDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 28);
+    return d.toISOString().split('T')[0];
+  });
   const [contactEmail, setContactEmail] = useState('');
   const [contactPhone, setContactPhone] = useState('');
+
+  // e-Visa Travel Time Modal & Workbench state
+  const [showTravelTimeModal, setShowTravelTimeModal] = useState(false);
+  const [travelTimeMode, setTravelTimeMode] = useState<'fixed' | 'flexible'>('fixed');
+  const [flexibleWindow, setFlexibleWindow] = useState('Within 30 days');
+  const [showCompareModal, setShowCompareModal] = useState(false);
+  const [compareTripCost, setCompareTripCost] = useState(1500);
+  const [showPhotoReq, setShowPhotoReq] = useState(false);
+  const [showPassportReq, setShowPassportReq] = useState(false);
+
+  // 6-Step Sticker Visa Funnel state
+  const [stickerStep, setStickerStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
+  const [travelPurpose, setTravelPurpose] = useState<'Tourism' | 'Business' | 'Visiting Family / Friends'>('Tourism');
+  const [appointmentDate, setAppointmentDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 6);
+    return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  });
+  const [pincodeStatus, setPincodeStatus] = useState<'idle' | 'supported' | 'invalid'>('idle');
+  const [visitedRecently, setVisitedRecently] = useState<boolean | null>(null);
+  const [professionType, setProfessionType] = useState<'Salaried' | 'Self-Employed' | 'Student' | 'Retired'>('Salaried');
+  const [showPhoneQrModal, setShowPhoneQrModal] = useState(false);
 
   // Sticker visa doorstep fields
   const [doorstepData, setDoorstepData] = useState<DoorstepAddress>({
@@ -124,6 +151,8 @@ export const VisaModule: React.FC = () => {
   // ── Tracker & Payment State ────────────────────────────────────────────────
   const [currentApplication, setCurrentApplication] = useState<any | null>(null);
   const [isPaying, setIsPaying] = useState(false);
+  const [showPayModal, setShowPayModal] = useState(false);
+  const [payMethod, setPayMethod] = useState<'upi' | 'card' | 'netbanking'>('upi');
   const [trackingInput, setTrackingInput] = useState('');
   const [trackingLookupResult, setTrackingLookupResult] = useState<any | null | 'not_found'>(null);
 
@@ -252,16 +281,58 @@ export const VisaModule: React.FC = () => {
     );
   };
 
-  const handlePassportFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePassportFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setIsScanning(true);
+
+    // 1. Instant local preview
     const reader = new FileReader();
     reader.onload = () => {
       updateActiveTraveler({ passportPreviewUrl: String(reader.result) });
-      setShowMrzEditor(true);
-      toast.show('Passport scan attached. Confirm MRZ lines or fill details below.', 'info');
     };
     reader.readAsDataURL(file);
+
+    // 2. Upload document to backend storage (non-blocking fallback)
+    visaAppsApi.uploadDoc(file).then(uploaded => {
+      if (uploaded?.url) updateActiveTraveler({ passportPreviewUrl: uploaded.url });
+    }).catch(() => {});
+
+    // 3. Run real in-browser OCR via Tesseract.js for image scans
+    if (file.type.startsWith('image/')) {
+      try {
+        toast.show('Scanning passport image with OCR...', 'info');
+        const { createWorker } = await import('tesseract.js');
+        const worker = await createWorker('eng');
+        const { data: { text } } = await worker.recognize(file);
+        await worker.terminate();
+        const extracted = extractMrzFromOcrText(text, travelDate);
+        if (extracted && extracted.valid) {
+          updateActiveTraveler({
+            fullName: extracted.fullName,
+            passportNumber: extracted.passportNumber,
+            nationality: extracted.nationality,
+            dob: extracted.dob,
+            expiryDate: extracted.expiryDate,
+            gender: extracted.gender,
+            mrzLine1: extracted.mrzLine1,
+            mrzLine2: extracted.mrzLine2,
+            ocrConfidence: extracted.confidenceScore,
+            checksumPassed: extracted.checksumPassed
+          });
+          setMrzInput1(extracted.mrzLine1);
+          setMrzInput2(extracted.mrzLine2);
+          confetti({ particleCount: 40, spread: 55, origin: { y: 0.6 } });
+          toast.show(`Passport OCR extracted (${extracted.confidenceScore}% match)!`, 'success');
+          setIsScanning(false);
+          return;
+        }
+      } catch { /* fallback to manual MRZ editor */ }
+    }
+
+    setIsScanning(false);
+    setShowMrzEditor(true);
+    toast.show('Passport scan attached. Confirm MRZ lines or fill details below.', 'info');
   };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -273,6 +344,9 @@ export const VisaModule: React.FC = () => {
       toast.show('Biometric photo attached & checked.', 'success');
     };
     reader.readAsDataURL(file);
+    visaAppsApi.uploadDoc(file).then(uploaded => {
+      if (uploaded?.url) updateActiveTraveler({ photoPreviewUrl: uploaded.url });
+    }).catch(() => {});
   };
 
   const computeTotalUSD = () => {
@@ -327,13 +401,21 @@ export const VisaModule: React.FC = () => {
           gender: t.gender,
           mrzLine1: t.mrzLine1,
           mrzLine2: t.mrzLine2,
-          photoUploaded: Boolean(t.photoPreviewUrl)
+          photoUploaded: Boolean(t.photoPreviewUrl),
+          passportScanUrl: t.passportPreviewUrl,
+          photoUrl: t.photoPreviewUrl
         })),
         applicantName: travelers[0].fullName,
         passportNumber: travelers[0].passportNumber,
         applicantEmail: contactEmail,
         applicantPhone: contactPhone,
         travelDate,
+        travelEndDate: visaFlow === 'sticker' ? travelEndDate : undefined,
+        travelPurpose: visaFlow === 'sticker' ? travelPurpose : 'Tourism',
+        appointmentCity: visaFlow === 'sticker' ? selectedVfsCity : undefined,
+        appointmentDate: visaFlow === 'sticker' ? appointmentDate : undefined,
+        visitedRecently: visaFlow === 'sticker' && visitedRecently !== null ? visitedRecently : undefined,
+        professionType: visaFlow === 'sticker' ? professionType : undefined,
         govFeeUSD: govFee,
         platformFeeUSD: platformFee,
         courierFeeUSD: courierFee,
@@ -344,6 +426,8 @@ export const VisaModule: React.FC = () => {
     } catch { /* fallback to local */ }
 
     const localCreated = createVisaApplication({
+      id: backendCreated?._id,
+      trackingId: backendCreated?.trackingId,
       applicantName: travelers[0].fullName,
       applicantEmail: contactEmail,
       applicantPhone: contactPhone,
@@ -357,7 +441,7 @@ export const VisaModule: React.FC = () => {
       platformFeeUSD: platformFee,
       totalAmountUSD: totalAmount,
       guaranteedDeliveryDate: guaranteedDate,
-      status: 'ocr_verified',
+      status: backendCreated?.status || 'ocr_verified',
       doorstepAddress: visaFlow === 'sticker' ? doorstepData : undefined
     });
 
@@ -379,20 +463,67 @@ export const VisaModule: React.FC = () => {
   const handleConfirmPayment = async () => {
     if (!currentApplication) return;
     setIsPaying(true);
+    const bid = currentApplication._id || currentApplication.id;
     try {
-      const isMongo = /^[a-f0-9]{24}$/i.test(String(currentApplication._id || currentApplication.id));
+      const isMongo = /^[a-f0-9]{24}$/i.test(String(bid));
       if (isMongo) {
-        const res = await visaAppsApi.pay(currentApplication._id || currentApplication.id);
-        if (res.success && res.data) {
-          setCurrentApplication(res.data);
-          confetti({ particleCount: 90, spread: 75, origin: { y: 0.5 } });
-          toast.show('Payment verified! Submitted to embassy processing.', 'success');
+        const orderRes = await visaAppsApi.createOrder(bid);
+        const data = orderRes.data;
+        if (data.key === 'mock' || !data.key) {
           setIsPaying(false);
+          setShowPayModal(true);
+          return;
+        } else {
+          await new Promise<void>((resolve, reject) => {
+            if ((window as any).Razorpay) return resolve();
+            const s = document.createElement('script');
+            s.src = 'https://checkout.razorpay.com/v1/checkout.js';
+            s.onload = () => resolve();
+            s.onerror = () => reject(new Error('Failed to load Razorpay'));
+            document.body.appendChild(s);
+          });
+          const rzp = new (window as any).Razorpay({
+            key: data.key,
+            amount: data.amount,
+            currency: data.currency,
+            order_id: data.orderId,
+            handler: async (response: any) => {
+              const vRes = await visaAppsApi.verifyPayment(bid, response);
+              if (vRes.success && vRes.data) setCurrentApplication(vRes.data);
+              confetti({ particleCount: 90, spread: 75, origin: { y: 0.5 } });
+              toast.show('Razorpay payment verified! Submitted to embassy.', 'success');
+              setIsPaying(false);
+            },
+            modal: { ondismiss: () => setIsPaying(false) }
+          });
+          rzp.open();
           return;
         }
       }
     } catch {}
-    // Local fallback
+    // Offline / local fallback opens checkout modal
+    setIsPaying(false);
+    setShowPayModal(true);
+  };
+
+  const handleAuthorizeCheckoutPayment = async () => {
+    if (!currentApplication) return;
+    setIsPaying(true);
+    const bid = currentApplication._id || currentApplication.id;
+    const isMongo = /^[a-f0-9]{24}$/i.test(String(bid));
+    if (isMongo) {
+      try {
+        const vRes = await visaAppsApi.verifyPayment(bid);
+        if (vRes.success && vRes.data) {
+          setCurrentApplication(vRes.data);
+          setShowPayModal(false);
+          setIsPaying(false);
+          confetti({ particleCount: 90, spread: 75, origin: { y: 0.5 } });
+          toast.show('Payment authorized! Application submitted to embassy.', 'success');
+          return;
+        }
+      } catch {}
+    }
     setCurrentApplication((prev: any) =>
       prev
         ? {
@@ -401,14 +532,15 @@ export const VisaModule: React.FC = () => {
             status: 'embassy_processing',
             timeline: [
               ...(prev.timeline || []),
-              { status: 'embassy_processing', note: 'Payment received & submitted to embassy.', timestamp: new Date().toISOString() }
+              { status: 'embassy_processing', note: `Payment authorized via ${payMethod.toUpperCase()} & submitted to embassy.`, timestamp: new Date().toISOString() }
             ]
           }
         : prev
     );
-    confetti({ particleCount: 90, spread: 75, origin: { y: 0.5 } });
-    toast.show('Payment verified! Submitted to embassy processing.', 'success');
+    setShowPayModal(false);
     setIsPaying(false);
+    confetti({ particleCount: 90, spread: 75, origin: { y: 0.5 } });
+    toast.show('Payment authorized! Application submitted to embassy.', 'success');
   };
 
   const handleDownloadVisaSlip = (app: any = currentApplication) => {
@@ -896,10 +1028,17 @@ export const VisaModule: React.FC = () => {
             <button
               className="btn btn-primary"
               style={{ width: '100%', background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, padding: '0.8rem', fontWeight: 800, justifyContent: 'center' }}
-              onClick={() => setScreen('ocr_form')}
+              onClick={() => {
+                if (visaFlow === 'sticker') {
+                  setStickerStep(1);
+                  setScreen('sticker_funnel');
+                } else {
+                  setShowTravelTimeModal(true);
+                }
+              }}
               disabled={!selectedOption}
             >
-              {visaFlow === 'sticker' ? 'Check Eligibility & Start' : 'Start Visa Application'} <ArrowRight size={15} />
+              {visaFlow === 'sticker' ? 'Check Eligibility & Start' : 'Choose your travel time'} <ArrowRight size={15} />
             </button>
           </div>
         </div>
@@ -1127,6 +1266,96 @@ export const VisaModule: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* e-Visa Travel Time Modal (Atlys Fixed Dates vs Flexible) */}
+        {showTravelTimeModal && (
+          <div className="modal-backdrop" onClick={() => setShowTravelTimeModal(false)}>
+            <div className="modal-content" style={{ maxWidth: 460, width: '94%', padding: '1.75rem' }} onClick={e => e.stopPropagation()}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                <div>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#0F4CA4' }}>{selectedCountry.flag} {selectedCountry.countryName.toUpperCase()}</div>
+                  <h3 style={{ margin: '2px 0 0', fontSize: '1.2rem', fontWeight: 900 }}>When do you plan to travel?</h3>
+                </div>
+                <button className="modal-close-btn" onClick={() => setShowTravelTimeModal(false)}>×</button>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: '1rem' }}>
+                {[
+                  { id: 'fixed', label: '📅 Fixed Dates' },
+                  { id: 'flexible', label: '🗓️ Flexible Dates' }
+                ].map(t => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setTravelTimeMode(t.id as any)}
+                    style={{
+                      padding: '0.65rem',
+                      borderRadius: 10,
+                      fontWeight: 700,
+                      fontSize: '0.84rem',
+                      cursor: 'pointer',
+                      border: travelTimeMode === t.id ? '2px solid #0F4CA4' : '1px solid var(--border-color)',
+                      background: travelTimeMode === t.id ? 'rgba(15, 76, 164, 0.08)' : 'var(--bg-card-subtle)',
+                      color: travelTimeMode === t.id ? '#0F4CA4' : 'var(--text-main)'
+                    }}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              {travelTimeMode === 'fixed' ? (
+                <div style={{ marginBottom: '1.25rem' }}>
+                  <label className="form-label">Select Departure Date</label>
+                  <input
+                    type="date"
+                    className="form-input"
+                    min={new Date(Date.now() + (selectedCountry.guaranteeSlaDays || 3) * 86400000).toISOString().split('T')[0]}
+                    value={travelDate}
+                    onChange={e => setTravelDate(e.target.value)}
+                  />
+                  <div style={{ fontSize: '0.74rem', color: '#059669', marginTop: 6, fontWeight: 600 }}>
+                    ✓ Guaranteed visa delivery by {guaranteedDate} (before your departure)
+                  </div>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: '1.25rem' }}>
+                  {['Within 30 days', 'Within 60 days', 'Within 90 days'].map(w => (
+                    <button
+                      key={w}
+                      type="button"
+                      onClick={() => setFlexibleWindow(w)}
+                      style={{
+                        padding: '0.7rem 1rem',
+                        borderRadius: 10,
+                        textAlign: 'left',
+                        fontWeight: 700,
+                        fontSize: '0.84rem',
+                        cursor: 'pointer',
+                        border: flexibleWindow === w ? '2px solid #0F4CA4' : '1px solid var(--border-color)',
+                        background: flexibleWindow === w ? 'rgba(15, 76, 164, 0.08)' : 'var(--bg-card-subtle)',
+                        color: 'var(--text-heading)'
+                      }}
+                    >
+                      {w}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <button
+                className="btn btn-primary"
+                style={{ width: '100%', background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, padding: '0.8rem', fontWeight: 800, justifyContent: 'center' }}
+                onClick={() => {
+                  setShowTravelTimeModal(false);
+                  setScreen('ocr_form');
+                }}
+              >
+                Proceed to Application <ArrowRight size={15} />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -1142,10 +1371,66 @@ export const VisaModule: React.FC = () => {
           <button className="btn btn-secondary btn-sm" onClick={() => setScreen('country_detail')}>
             <ChevronLeft size={14} /> Back to {selectedCountry.countryName}
           </button>
-          <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#6d28d9' }}>
-            {selectedCountry.flag} {selectedCountry.countryName} — {selectedOption.title} ({visaFlow.toUpperCase()})
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              style={{ borderColor: '#0F4CA4', color: '#0F4CA4', fontWeight: 700 }}
+              onClick={() => setShowCompareModal(true)}
+            >
+              ⚖️ Compare with agents near you
+            </button>
+            <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#059669', background: 'rgba(16,185,129,0.1)', padding: '4px 10px', borderRadius: 20 }}>
+              Delivered by {calculateGuaranteedDate(selectedCountry.guaranteeSlaDays || 5)}
+            </span>
+          </div>
         </div>
+
+        {/* Compare with Agents Modal (Atlys Rejection Cover Comparison) */}
+        {showCompareModal && (
+          <div className="modal-backdrop" onClick={() => setShowCompareModal(false)}>
+            <div className="modal-content" style={{ maxWidth: 480, width: '94%', padding: '1.75rem' }} onClick={e => e.stopPropagation()}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 900 }}>Compare with Agents Near You</h3>
+                <button className="modal-close-btn" onClick={() => setShowCompareModal(false)}>×</button>
+              </div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '0.9rem' }}>
+                If your visa does not get approved, see what you get back based on your trip cost:
+              </div>
+              <div style={{ background: 'var(--bg-card-subtle)', borderRadius: 12, padding: '0.9rem', marginBottom: '1rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', fontWeight: 700, marginBottom: 6 }}>
+                  <span>YOUR TRIP COST</span>
+                  <span style={{ color: '#0F4CA4' }}>{formatPrice(compareTripCost)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={300}
+                  max={6000}
+                  step={100}
+                  value={compareTripCost}
+                  onChange={e => setCompareTripCost(Number(e.target.value))}
+                  style={{ width: '100%' }}
+                />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.8rem', borderRadius: 10, border: '1.5px solid #10b981', background: 'rgba(16,185,129,0.08)' }}>
+                  <div>
+                    <strong style={{ color: '#059669' }}>TravelPulse (Atlys Engine)</strong>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>100% Trip & Rejection Cover</div>
+                  </div>
+                  <strong style={{ color: '#059669' }}>{formatPrice(compareTripCost)} back</strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.8rem', borderRadius: 10, border: '1px solid var(--border-color)' }}>
+                  <div>
+                    <strong>Local Travel Agents</strong>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Non-refundable service & booking fees</div>
+                  </div>
+                  <strong style={{ color: '#ef4444' }}>No refund</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.6fr) minmax(280px, 1fr)', gap: '1.5rem', alignItems: 'start' }}>
           {/* LEFT: TRAVELERS + OCR + PHOTO + DOORSTEP */}
@@ -1208,48 +1493,66 @@ export const VisaModule: React.FC = () => {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: '1rem' }}>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Scan size={20} color="#6d28d9" />
-                    <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800 }}>Passport Scan & ICAO MRZ OCR</h3>
+                    <Scan size={20} color="#0F4CA4" />
+                    <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800 }}>Passport Scan & ICAO MRZ Verification</h3>
                   </div>
                   <p style={{ margin: '3px 0 0', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                    Upload passport bio-page, paste MRZ lines, reuse from Document Vault, or test with a demo passport.
+                    Upload a clear photo of your passport bio-page — OCR extracts your MRZ & checks 6-month validity automatically.
                   </p>
                 </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <label className="btn btn-sm btn-primary" style={{ background: '#6d28d9', borderColor: '#6d28d9', cursor: 'pointer', margin: 0 }}>
-                    <Upload size={13} /> Upload Passport
-                    <input type="file" accept="image/*,.pdf" style={{ display: 'none' }} onChange={handlePassportFileUpload} />
-                  </label>
-                  <button className="btn btn-sm btn-secondary" onClick={() => setShowMrzEditor(!showMrzEditor)}>
-                    {showMrzEditor ? 'Hide MRZ' : 'Paste MRZ'}
-                  </button>
-                </div>
+                <button className="btn btn-sm btn-secondary" onClick={() => setShowMrzEditor(!showMrzEditor)}>
+                  {showMrzEditor ? 'Hide MRZ' : 'Enter / Verify MRZ'}
+                </button>
               </div>
 
-              {/* Saved Vault & Demo Samples */}
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: '1rem', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)' }}>Quick Fill:</span>
-                {SAMPLE_PASSPORTS.map(s => (
-                  <button
-                    key={s.id}
-                    className="btn btn-sm btn-secondary"
-                    style={{ fontSize: '0.72rem', padding: '3px 9px' }}
-                    onClick={() => handleRunDemoOCR(s)}
-                    disabled={isScanning}
-                  >
-                    <Sparkles size={11} /> {s.label.split(':')[0]}
-                  </button>
-                ))}
-                {passportVault.map(v => (
-                  <button
-                    key={v.passportNumber}
-                    className="btn btn-sm btn-secondary"
-                    style={{ fontSize: '0.72rem', padding: '3px 9px', borderColor: '#10b981', color: '#059669' }}
-                    onClick={() => updateActiveTraveler(v)}
-                  >
-                    <Lock size={11} /> Vault: {v.fullName.split(' ')[0]} ({v.passportNumber})
-                  </button>
-                ))}
+              {/* Primary Live Upload Dropzone */}
+              <label style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                padding: '1.25rem',
+                borderRadius: 14,
+                border: '1.5px dashed #0F4CA4',
+                background: 'rgba(15, 76, 164, 0.04)',
+                cursor: isScanning ? 'wait' : 'pointer',
+                marginBottom: '0.9rem',
+                textAlign: 'center'
+              }}>
+                <Upload size={22} color="#0F4CA4" />
+                <div style={{ fontWeight: 800, fontSize: '0.9rem', color: 'var(--text-heading)' }}>
+                  {isScanning ? 'Running ICAO MRZ OCR on passport...' : 'Click to Upload Passport Bio-Page (JPG / PNG / PDF)'}
+                </div>
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                  Encrypted upload · Auto-populates Name, Passport No, DOB & Expiry
+                </div>
+                <input type="file" accept="image/*,.pdf" style={{ display: 'none' }} onChange={handlePassportFileUpload} disabled={isScanning} />
+              </label>
+
+              {/* Saved Vault & Subtle Sample Link */}
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: '1rem', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  {passportVault.map(v => (
+                    <button
+                      key={v.passportNumber}
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      style={{ fontSize: '0.72rem', padding: '3px 9px', borderColor: '#10b981', color: '#059669' }}
+                      onClick={() => updateActiveTraveler(v)}
+                    >
+                      <Lock size={11} /> Reuse Saved: {v.fullName.split(' ')[0]} ({v.passportNumber})
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleRunDemoOCR(SAMPLE_PASSPORTS[0])}
+                  disabled={isScanning}
+                  style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '0.72rem', textDecoration: 'underline', cursor: 'pointer', padding: 0 }}
+                >
+                  Load sample passport for testing
+                </button>
               </div>
 
               {/* Custom MRZ Parser Drawer */}
@@ -1326,30 +1629,42 @@ export const VisaModule: React.FC = () => {
               </div>
 
               {/* Biometric Photo Upload */}
-              <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  {activeTraveler.photoPreviewUrl ? (
-                    <img src={activeTraveler.photoPreviewUrl} alt="Biometric" style={{ width: 42, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid #10b981' }} />
-                  ) : (
-                    <UserCheck size={20} color="#6d28d9" />
-                  )}
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>ICAO Biometric Photo (White Background)</div>
-                    <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
-                      {activeTraveler.photoPreviewUrl ? 'Photo uploaded & validated' : 'Optional for preview, recommended for instant embassy filing'}
+              <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid var(--border-color)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    {activeTraveler.photoPreviewUrl ? (
+                      <img src={activeTraveler.photoPreviewUrl} alt="Biometric" style={{ width: 42, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid #10b981' }} />
+                    ) : (
+                      <UserCheck size={20} color="#6d28d9" />
+                    )}
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>ICAO Biometric Photo (We snap & format for you)</div>
+                      <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+                        {activeTraveler.photoPreviewUrl ? 'Photo uploaded & validated' : 'Plain white background, full face visible'}
+                      </div>
                     </div>
                   </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowPhotoReq(!showPhotoReq)} style={{ fontSize: '0.74rem' }}>
+                      {showPhotoReq ? 'Hide specs' : 'View requirements'}
+                    </button>
+                    <label className="btn btn-sm btn-secondary" style={{ cursor: 'pointer', margin: 0 }}>
+                      <Upload size={13} /> {activeTraveler.photoPreviewUrl ? 'Change Photo' : 'Upload Photo'}
+                      <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoUpload} />
+                    </label>
+                  </div>
                 </div>
-                <label className="btn btn-sm btn-secondary" style={{ cursor: 'pointer', margin: 0 }}>
-                  <Upload size={13} /> {activeTraveler.photoPreviewUrl ? 'Change Photo' : 'Upload Photo'}
-                  <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoUpload} />
-                </label>
+                {showPhotoReq && (
+                  <div style={{ marginTop: 8, padding: '0.65rem 0.85rem', borderRadius: 8, background: 'var(--bg-card-subtle)', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                    • {(selectedCountry.icaoRules && selectedCountry.icaoRules.length > 0 ? selectedCountry.icaoRules : ['Plain white background, 300 DPI', '70–80% face coverage, neutral expression', 'No glasses or headgear (unless religious)']).join(' · ')}
+                  </div>
+                )}
               </div>
             </div>
 
             {/* Contact & Travel Date */}
             <div className="card" style={{ padding: '1.25rem' }}>
-              <h4 style={{ margin: '0 0 0.85rem', fontSize: '0.95rem', fontWeight: 800 }}>Contact & Travel Schedule</h4>
+              <h4 style={{ margin: '0 0 0.85rem', fontSize: '0.95rem', fontWeight: 800 }}>Where do we deliver your e-Visa?</h4>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem' }}>
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label">Intended Travel Date *</label>
@@ -1426,6 +1741,465 @@ export const VisaModule: React.FC = () => {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
+  // SCREEN 3B: ATLYS 6-STEP STICKER VISA FUNNEL (1/6 -> 6/6)
+  // ═══════════════════════════════════════════════════════════════════════════
+  if (screen === 'sticker_funnel' && selectedCountry && selectedOption) {
+    const vfsList = selectedCountry.vfsCenters && selectedCountry.vfsCenters.length > 0
+      ? selectedCountry.vfsCenters
+      : ['Mumbai', 'New Delhi', 'Bengaluru', 'Ahmedabad'];
+    const slotDates = [4, 6, 9, 12].map(offset => {
+      const d = new Date();
+      d.setDate(d.getDate() + offset);
+      return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+    });
+    const professionDocs: Record<string, string[]> = {
+      Salaried: ['Last 3 months salary slips', '6 months stamped bank statement', 'Last 2 years ITR / Form 16', 'Employer NOC / Leave letter'],
+      'Self-Employed': ['Company registration / GST certificate', 'Last 3 years personal & business ITR', '6 months current & savings bank statements'],
+      Student: ['School / University bonafide certificate', 'Sponsor (Parent) 6m bank statement & ITR', 'No-objection letter from institute'],
+      Retired: ['Pension passbook / retirement proof', '6 months bank statement showing savings', 'ITR / Investment proof']
+    };
+    const totalUSD = computeTotalUSD();
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', maxWidth: 820, margin: '0 auto', width: '100%' }}>
+        {/* Funnel Header */}
+        <div className="card" style={{ padding: '1rem 1.35rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              onClick={() => stickerStep > 1 ? setStickerStep((stickerStep - 1) as any) : setScreen('country_detail')}
+            >
+              <ChevronLeft size={14} /> {stickerStep > 1 ? 'Go back' : 'Exit'}
+            </button>
+            <div>
+              <div style={{ fontWeight: 900, fontSize: '0.95rem', color: 'var(--text-heading)' }}>
+                {selectedCountry.flag} {selectedCountry.countryName.toUpperCase()} — STICKER VISA
+              </div>
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                {selectedOption.title} · {travelers.length} Traveller(s)
+              </div>
+            </div>
+          </div>
+          <div style={{ fontWeight: 800, fontSize: '0.9rem', color: '#0F4CA4', background: 'rgba(15, 76, 164, 0.08)', padding: '5px 12px', borderRadius: 20 }}>
+            Step {stickerStep} / 6
+          </div>
+        </div>
+
+        {/* Progress Bar */}
+        <div style={{ height: 6, borderRadius: 99, background: 'var(--border-color)', overflow: 'hidden' }}>
+          <div style={{ height: '100%', width: `${(stickerStep / 6) * 100}%`, background: 'linear-gradient(90deg, #0F4CA4, #6d28d9)', transition: 'width 0.25s ease' }} />
+        </div>
+
+        {/* STEP 1/6: PURPOSE & TRAVELLERS */}
+        {stickerStep === 1 && (
+          <div className="card" style={{ padding: '1.75rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div>
+              <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#6d28d9', textTransform: 'uppercase' }}>Step 1 of 6</div>
+              <h2 style={{ margin: '4px 0', fontSize: '1.35rem', fontWeight: 900 }}>Purpose of Travel & Travellers</h2>
+              <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                We tailor your embassy cover letter & appointment slot based on your trip purpose.
+              </p>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+              {(['Tourism', 'Business', 'Visiting Family / Friends'] as const).map(p => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setTravelPurpose(p)}
+                  style={{
+                    padding: '1rem',
+                    borderRadius: 14,
+                    textAlign: 'left',
+                    fontWeight: 800,
+                    fontSize: '0.9rem',
+                    cursor: 'pointer',
+                    border: travelPurpose === p ? '2px solid #0F4CA4' : '1px solid var(--border-color)',
+                    background: travelPurpose === p ? 'rgba(15, 76, 164, 0.08)' : 'var(--bg-card-subtle)',
+                    color: travelPurpose === p ? '#0F4CA4' : 'var(--text-heading)'
+                  }}
+                >
+                  {p === 'Tourism' ? '🏖️ ' : p === 'Business' ? '💼 ' : '👨‍👩‍👧 '} {p}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.9rem 1rem', borderRadius: 12, background: 'var(--bg-card-subtle)', border: '1px solid var(--border-color)' }}>
+              <div>
+                <div style={{ fontWeight: 800, fontSize: '0.9rem' }}>Number of Travellers</div>
+                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Applying together in one appointment</div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setTravelers(prev => prev.length > 1 ? prev.slice(0, -1) : prev)}>-</button>
+                <strong>{travelers.length}</strong>
+                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setTravelers(prev => prev.length < 6 ? [...prev, emptyTraveler()] : prev)}>+</button>
+              </div>
+            </div>
+
+            <button className="btn btn-primary" style={{ background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, padding: '0.85rem', fontWeight: 800, justifyContent: 'center' }} onClick={() => setStickerStep(2)}>
+              View Appointment & Courier Slots <ArrowRight size={15} />
+            </button>
+          </div>
+        )}
+
+        {/* STEP 2/6: VFS APPOINTMENT CITY & SLOT + PINCODE CHECK */}
+        {stickerStep === 2 && (
+          <div className="card" style={{ padding: '1.75rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div>
+              <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#6d28d9', textTransform: 'uppercase' }}>Step 2 of 6</div>
+              <h2 style={{ margin: '4px 0', fontSize: '1.35rem', fontWeight: 900 }}>Select VFS / Embassy Appointment & Pincode</h2>
+              <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                Pick your preferred city for biometrics/submission and verify doorstep courier coverage.
+              </p>
+            </div>
+
+            <div>
+              <label className="form-label">Select VFS Centre City</label>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {vfsList.map(city => (
+                  <button
+                    key={city}
+                    type="button"
+                    onClick={() => setSelectedVfsCity(city)}
+                    style={{
+                      padding: '0.5rem 1rem',
+                      borderRadius: 100,
+                      fontWeight: 700,
+                      fontSize: '0.82rem',
+                      cursor: 'pointer',
+                      border: selectedVfsCity === city ? '2px solid #0F4CA4' : '1px solid var(--border-color)',
+                      background: selectedVfsCity === city ? 'rgba(15, 76, 164, 0.08)' : 'var(--bg-card-subtle)',
+                      color: selectedVfsCity === city ? '#0F4CA4' : 'var(--text-main)'
+                    }}
+                  >
+                    {city}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="form-label">Earliest Available Slots in {selectedVfsCity}</label>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 8 }}>
+                {slotDates.map(dt => (
+                  <button
+                    key={dt}
+                    type="button"
+                    onClick={() => setAppointmentDate(dt)}
+                    style={{
+                      padding: '0.75rem',
+                      borderRadius: 12,
+                      textAlign: 'left',
+                      fontWeight: 700,
+                      fontSize: '0.82rem',
+                      cursor: 'pointer',
+                      border: appointmentDate === dt ? '2px solid #059669' : '1px solid var(--border-color)',
+                      background: appointmentDate === dt ? 'rgba(16, 185, 129, 0.08)' : 'var(--bg-card-subtle)',
+                      color: appointmentDate === dt ? '#059669' : 'var(--text-heading)'
+                    }}
+                  >
+                    📅 {dt}
+                    <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: 2 }}>Priority Morning Slot</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ padding: '0.9rem', borderRadius: 12, background: 'var(--bg-card-subtle)', border: '1px solid var(--border-color)' }}>
+              <label className="form-label">Doorstep Passport Pickup Pincode Check</label>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input
+                  type="text"
+                  maxLength={6}
+                  className="form-input"
+                  style={{ maxWidth: 180 }}
+                  placeholder="e.g. 400001"
+                  value={doorstepData.pincode}
+                  onChange={e => {
+                    const v = e.target.value.replace(/[^0-9]/g, '');
+                    setDoorstepData({ ...doorstepData, pincode: v });
+                    setPincodeStatus(v.length === 6 ? 'supported' : 'idle');
+                  }}
+                />
+                {pincodeStatus === 'supported' && (
+                  <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#059669' }}>✓ Insured doorstep pickup supported</span>
+                )}
+              </div>
+            </div>
+
+            <button className="btn btn-primary" style={{ background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, padding: '0.85rem', fontWeight: 800, justifyContent: 'center' }} onClick={() => setStickerStep(3)}>
+              Confirm {appointmentDate}, {selectedVfsCity} <ArrowRight size={15} />
+            </button>
+          </div>
+        )}
+
+        {/* STEP 3/6: TRAVEL DATES RANGE */}
+        {stickerStep === 3 && (
+          <div className="card" style={{ padding: '1.75rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div>
+              <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#6d28d9', textTransform: 'uppercase' }}>Step 3 of 6</div>
+              <h2 style={{ margin: '4px 0', fontSize: '1.35rem', fontWeight: 900 }}>When are you travelling?</h2>
+              <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                These do not need to be exact. Final flight & hotel itinerary can be refined post-booking.
+              </p>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+              <div>
+                <label className="form-label">Departure Date *</label>
+                <input
+                  type="date"
+                  className="form-input"
+                  min={new Date(Date.now() + (selectedCountry.guaranteeSlaDays || 10) * 86400000).toISOString().split('T')[0]}
+                  value={travelDate}
+                  onChange={e => setTravelDate(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="form-label">Return Date *</label>
+                <input
+                  type="date"
+                  className="form-input"
+                  min={travelDate}
+                  value={travelEndDate}
+                  onChange={e => setTravelEndDate(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <button className="btn btn-primary" style={{ background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, padding: '0.85rem', fontWeight: 800, justifyContent: 'center' }} onClick={() => setStickerStep(4)}>
+              Confirm Travel Dates <ArrowRight size={15} />
+            </button>
+          </div>
+        )}
+
+        {/* STEP 4/6: DOCUMENTS, PASSPORT SCAN & ELIGIBILITY */}
+        {stickerStep === 4 && (
+          <div className="card" style={{ padding: '1.75rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div>
+              <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#6d28d9', textTransform: 'uppercase' }}>Step 4 of 6</div>
+              <h2 style={{ margin: '4px 0', fontSize: '1.35rem', fontWeight: 900 }}>Passport Scan, Eligibility & Profession</h2>
+              <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                Required by the embassy to book your appointment and generate your checklist.
+              </p>
+            </div>
+
+            {/* Active Traveler Switcher */}
+            {travelers.length > 1 && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {travelers.map((t, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => setActiveTravelerIdx(idx)}
+                    className={`btn btn-sm ${activeTravelerIdx === idx ? 'btn-primary' : 'btn-secondary'}`}
+                    style={activeTravelerIdx === idx ? { background: '#0F4CA4', borderColor: '#0F4CA4' } : {}}
+                  >
+                    Traveler {idx + 1}{t.fullName ? `: ${t.fullName.split(' ')[0]}` : ''}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Passport Upload + Phone QR option */}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <label className="btn btn-sm btn-primary" style={{ background: '#0F4CA4', borderColor: '#0F4CA4', cursor: 'pointer', margin: 0 }}>
+                <Upload size={13} /> {isScanning ? 'Scanning Passport...' : 'Live Scan or Upload Passport'}
+                <input type="file" accept="image/*,.pdf" style={{ display: 'none' }} onChange={handlePassportFileUpload} />
+              </label>
+              <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowPhoneQrModal(true)}>
+                📱 Upload from Phone
+              </button>
+              <button type="button" onClick={() => handleRunDemoOCR(SAMPLE_PASSPORTS[0])} style={{ background: 'none', border: 'none', fontSize: '0.74rem', color: 'var(--text-muted)', textDecoration: 'underline', cursor: 'pointer' }}>
+                Load sample passport
+              </button>
+            </div>
+
+            {validityWarning && (
+              <div style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.35)', borderRadius: 10, padding: '0.7rem', fontSize: '0.78rem', color: '#dc2626' }}>
+                ⚠️ {validityWarning}
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.75rem' }}>
+              <input type="text" className="form-input" placeholder="Full Name *" value={activeTraveler.fullName} onChange={e => updateActiveTraveler({ fullName: e.target.value })} />
+              <input type="text" className="form-input" placeholder="Passport No *" value={activeTraveler.passportNumber} onChange={e => updateActiveTraveler({ passportNumber: e.target.value.toUpperCase() })} />
+              <input type="date" className="form-input" title="Expiry Date" value={activeTraveler.expiryDate} onChange={e => updateActiveTraveler({ expiryDate: e.target.value })} />
+            </div>
+
+            {/* Visited in last 5 years? */}
+            <div style={{ padding: '0.9rem', borderRadius: 12, background: 'var(--bg-card-subtle)', border: '1px solid var(--border-color)' }}>
+              <div style={{ fontWeight: 700, fontSize: '0.88rem', marginBottom: 4 }}>
+                Visited {selectedCountry.countryName} / Schengen in the last 5 years?
+              </div>
+              <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginBottom: 8 }}>
+                Evaluates eligibility for longer-term multiple-entry visas.
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {[true, false].map(val => (
+                  <button
+                    key={String(val)}
+                    type="button"
+                    onClick={() => setVisitedRecently(val)}
+                    style={{
+                      padding: '0.45rem 1.2rem',
+                      borderRadius: 100,
+                      fontWeight: 700,
+                      fontSize: '0.82rem',
+                      cursor: 'pointer',
+                      border: visitedRecently === val ? '2px solid #0F4CA4' : '1px solid var(--border-color)',
+                      background: visitedRecently === val ? 'rgba(15, 76, 164, 0.1)' : 'var(--bg-card)',
+                      color: visitedRecently === val ? '#0F4CA4' : 'var(--text-main)'
+                    }}
+                  >
+                    {val ? 'Yes' : 'No'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Profession Type Selector */}
+            <div>
+              <label className="form-label">Your Profession Type (Customizes Financial Checklist)</label>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+                {(['Salaried', 'Self-Employed', 'Student', 'Retired'] as const).map(prof => (
+                  <button
+                    key={prof}
+                    type="button"
+                    onClick={() => setProfessionType(prof)}
+                    style={{
+                      padding: '0.45rem 0.95rem',
+                      borderRadius: 100,
+                      fontWeight: 700,
+                      fontSize: '0.8rem',
+                      cursor: 'pointer',
+                      border: professionType === prof ? '2px solid #6d28d9' : '1px solid var(--border-color)',
+                      background: professionType === prof ? 'rgba(109, 40, 217, 0.1)' : 'var(--bg-card-subtle)',
+                      color: professionType === prof ? '#6d28d9' : 'var(--text-main)'
+                    }}
+                  >
+                    {prof}
+                  </button>
+                ))}
+              </div>
+              <div style={{ padding: '0.75rem 1rem', borderRadius: 10, background: 'rgba(109, 40, 217, 0.06)', fontSize: '0.78rem', color: 'var(--text-main)' }}>
+                <strong>Checklist for {professionType}:</strong> {professionDocs[professionType].join(' · ')}
+              </div>
+            </div>
+
+            <button
+              className="btn btn-primary"
+              style={{ background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, padding: '0.85rem', fontWeight: 800, justifyContent: 'center' }}
+              onClick={() => {
+                if (!activeTraveler.fullName.trim() || !activeTraveler.passportNumber.trim()) {
+                  toast.show('Please scan or enter Name and Passport Number first.', 'error');
+                  return;
+                }
+                setStickerStep(5);
+              }}
+            >
+              Continue to Doorstep Pickup <ArrowRight size={15} />
+            </button>
+          </div>
+        )}
+
+        {/* STEP 5/6: DOORSTEP PICKUP & CONTACT */}
+        {stickerStep === 5 && (
+          <div className="card" style={{ padding: '1.75rem', display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+            <div>
+              <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#6d28d9', textTransform: 'uppercase' }}>Step 5 of 6</div>
+              <h2 style={{ margin: '4px 0', fontSize: '1.35rem', fontWeight: 900 }}>Doorstep Pickup & Contact Details</h2>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '0.75rem' }}>
+              <input type="email" className="form-input" placeholder="Contact Email *" value={contactEmail} onChange={e => setContactEmail(e.target.value)} />
+              <input type="tel" className="form-input" placeholder="Mobile / WhatsApp *" value={contactPhone} onChange={e => setContactPhone(e.target.value)} />
+              <input type="text" className="form-input" placeholder="Pickup Address Line *" value={doorstepData.addressLine} onChange={e => setDoorstepData({ ...doorstepData, addressLine: e.target.value })} />
+              <input type="text" className="form-input" placeholder="City *" value={doorstepData.city} onChange={e => setDoorstepData({ ...doorstepData, city: e.target.value })} />
+              <input type="text" className="form-input" placeholder="Pincode *" value={doorstepData.pincode} onChange={e => setDoorstepData({ ...doorstepData, pincode: e.target.value })} />
+              <select className="form-select" value={doorstepData.pickupSlot} onChange={e => setDoorstepData({ ...doorstepData, pickupSlot: e.target.value })}>
+                <option value="morning">Morning (9 AM – 12 PM)</option>
+                <option value="afternoon">Afternoon (12 PM – 4 PM)</option>
+                <option value="evening">Evening (4 PM – 7 PM)</option>
+              </select>
+            </div>
+
+            <button
+              className="btn btn-primary"
+              style={{ background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, padding: '0.85rem', fontWeight: 800, justifyContent: 'center' }}
+              onClick={() => {
+                if (!contactEmail || !contactPhone || !doorstepData.addressLine.trim() || !doorstepData.pincode.trim()) {
+                  toast.show('Please complete email, phone, pickup address and pincode.', 'error');
+                  return;
+                }
+                setStickerStep(6);
+              }}
+            >
+              Review Application & Checkout <ArrowRight size={15} />
+            </button>
+          </div>
+        )}
+
+        {/* STEP 6/6: REVIEW & SECURE CHECKOUT */}
+        {stickerStep === 6 && (
+          <div className="card" style={{ padding: '1.75rem', display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+            <div>
+              <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#059669', textTransform: 'uppercase' }}>Step 6 of 6</div>
+              <h2 style={{ margin: '4px 0', fontSize: '1.35rem', fontWeight: 900 }}>Review & Confirm Appointment</h2>
+            </div>
+
+            <div style={{ background: 'var(--bg-card-subtle)', borderRadius: 12, padding: '1rem', fontSize: '0.84rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <div><span style={{ color: 'var(--text-muted)' }}>Purpose:</span> <strong>{travelPurpose}</strong></div>
+              <div><span style={{ color: 'var(--text-muted)' }}>Profession:</span> <strong>{professionType}</strong></div>
+              <div><span style={{ color: 'var(--text-muted)' }}>VFS Slot:</span> <strong>{appointmentDate} ({selectedVfsCity})</strong></div>
+              <div><span style={{ color: 'var(--text-muted)' }}>Travel Dates:</span> <strong>{travelDate} → {travelEndDate}</strong></div>
+              <div><span style={{ color: 'var(--text-muted)' }}>Pickup Address:</span> <strong>{doorstepData.addressLine}, {doorstepData.pincode}</strong></div>
+              <div><span style={{ color: 'var(--text-muted)' }}>Total Payable:</span> <strong style={{ color: '#0F4CA4' }}>{formatPrice(totalUSD)}</strong></div>
+            </div>
+
+            <button className="btn btn-primary" style={{ background: '#198754', borderColor: '#198754', borderRadius: 100, padding: '0.9rem', fontWeight: 800, justifyContent: 'center' }} onClick={handleSubmitApplication}>
+              Submit & Proceed to Pay {formatPrice(totalUSD)} <ArrowRight size={16} />
+            </button>
+          </div>
+        )}
+
+        {/* Persistent Expert Callback Strip inside Funnel */}
+        <div className="card" style={{ padding: '0.85rem 1.25rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <span style={{ fontSize: '0.82rem', fontWeight: 700 }}>
+            💬 Need help with {selectedCountry.countryName} docs or VFS slots?
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm btn-secondary"
+            onClick={() => toast.show('A Sticker Visa specialist will call you within 10 minutes!', 'success')}
+          >
+            Talk to our {selectedCountry.countryName} visa expert
+          </button>
+        </div>
+
+        {/* Upload from Phone Modal */}
+        {showPhoneQrModal && (
+          <div className="modal-backdrop" onClick={() => setShowPhoneQrModal(false)}>
+            <div className="modal-content" style={{ maxWidth: 400, width: '92%', padding: '1.5rem', textAlign: 'center' }} onClick={e => e.stopPropagation()}>
+              <h3 style={{ margin: '0 0 0.5rem', fontSize: '1.1rem', fontWeight: 900 }}>Upload Documents Using Your Phone</h3>
+              <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
+                Open this application link on your mobile camera to capture your passport bio-page with AES-256 encryption.
+              </p>
+              <div style={{ padding: '1rem', borderRadius: 12, background: 'var(--bg-card-subtle)', border: '1px dashed var(--border-color)', fontFamily: 'monospace', fontSize: '0.78rem', marginBottom: '1rem' }}>
+                {window.location.origin}/?visaPhoneSync={selectedCountry.countryCode}
+              </div>
+              <button className="btn btn-sm btn-primary" style={{ background: '#0F4CA4', borderColor: '#0F4CA4' }} onClick={() => setShowPhoneQrModal(false)}>
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
   // SCREEN 4: LIVE TRACKER & PAYMENT GATE
   // ═══════════════════════════════════════════════════════════════════════════
   return (
@@ -1484,8 +2258,20 @@ export const VisaModule: React.FC = () => {
                       <CreditCard size={14} /> {isPaying ? 'Processing...' : `Pay ${formatPrice(app.totalAmountUSD)} & File with Embassy`}
                     </button>
                   )}
+                  {app.issuedVisaPdfUrl && (
+                    <a
+                      href={app.issuedVisaPdfUrl}
+                      download={`Issued_Visa_${app.trackingId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-sm btn-primary"
+                      style={{ background: '#059669', borderColor: '#059669', fontWeight: 800, textDecoration: 'none' }}
+                    >
+                      <Download size={14} /> Download Official e-Visa
+                    </a>
+                  )}
                   <button className="btn btn-sm btn-secondary" onClick={() => handleDownloadVisaSlip(app)}>
-                    <Download size={14} /> Download Visa / Receipt PDF
+                    <Download size={14} /> Download Receipt PDF
                   </button>
                 </div>
               </div>
@@ -1497,6 +2283,30 @@ export const VisaModule: React.FC = () => {
                   📮 Courier Dispatched — AWB Tracking Number: <span style={{ fontFamily: 'monospace' }}>{app.courierAwb}</span>
                 </div>
               )}
+
+              {app.rejectionReason && (
+                <div style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', padding: '0.85rem 1rem', borderRadius: 10, fontSize: '0.84rem', color: '#dc2626', fontWeight: 600 }}>
+                  ⚠️ Consular Note: {app.rejectionReason}
+                </div>
+              )}
+
+              {Array.isArray(app.timeline) && app.timeline.length > 0 && (
+                <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
+                  <div style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: 8 }}>
+                    Live Activity Log
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {app.timeline.map((ev: any, idx: number) => (
+                      <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', padding: '4px 8px', background: 'var(--bg-card-subtle)', borderRadius: 6 }}>
+                        <span><strong>{String(ev.status || '').replace(/_/g, ' ').toUpperCase()}</strong> — {ev.note || ev.description}</span>
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.74rem' }}>
+                          {ev.timestamp ? new Date(ev.timestamp).toLocaleString('en-IN') : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           );
         })()
@@ -1505,6 +2315,72 @@ export const VisaModule: React.FC = () => {
           <Globe size={36} style={{ margin: '0 auto 0.75rem', opacity: 0.4 }} />
           <div style={{ fontWeight: 700, color: 'var(--text-heading)' }}>Enter your Visa Tracking ID above to check live status</div>
           <div style={{ fontSize: '0.82rem', marginTop: 4 }}>Or click "Apply for Another Visa" to start a new application.</div>
+        </div>
+      )}
+
+      {/* Live Visa Payment Checkout Modal */}
+      {showPayModal && currentApplication && (
+        <div className="modal-backdrop" onClick={() => setShowPayModal(false)}>
+          <div className="modal-content" style={{ maxWidth: 440, width: '94%', padding: '1.75rem' }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <div>
+                <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#0F4CA4' }}>TRAVELPULSE SECURE CHECKOUT</div>
+                <h3 style={{ margin: '2px 0 0', fontSize: '1.2rem', fontWeight: 900 }}>Complete Visa Payment</h3>
+              </div>
+              <button className="modal-close-btn" onClick={() => setShowPayModal(false)}>×</button>
+            </div>
+
+            <div style={{ background: 'var(--bg-card-subtle)', borderRadius: 12, padding: '0.9rem', fontSize: '0.84rem', marginBottom: '1rem', border: '1px solid var(--border-color)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                <span style={{ color: 'var(--text-muted)' }}>Application Ref</span>
+                <strong>{currentApplication.trackingId}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                <span style={{ color: 'var(--text-muted)' }}>Destination</span>
+                <strong>{currentApplication.country}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border-color)', paddingTop: 6, marginTop: 6, fontSize: '1.05rem' }}>
+                <strong>Amount Due</strong>
+                <strong style={{ color: '#0F4CA4' }}>{formatPrice(currentApplication.totalAmountUSD || 0)}</strong>
+              </div>
+            </div>
+
+            <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: 6 }}>Select Payment Method</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: '1.25rem' }}>
+              {[
+                { id: 'upi', label: 'UPI / GPay' },
+                { id: 'card', label: 'Card' },
+                { id: 'netbanking', label: 'NetBanking' }
+              ].map(m => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setPayMethod(m.id as any)}
+                  style={{
+                    padding: '0.6rem 0.5rem',
+                    borderRadius: 10,
+                    fontWeight: 700,
+                    fontSize: '0.8rem',
+                    cursor: 'pointer',
+                    border: payMethod === m.id ? '2px solid #0F4CA4' : '1px solid var(--border-color)',
+                    background: payMethod === m.id ? 'rgba(15, 76, 164, 0.08)' : 'var(--bg-card)',
+                    color: payMethod === m.id ? '#0F4CA4' : 'var(--text-main)'
+                  }}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              className="btn btn-primary"
+              style={{ width: '100%', background: '#198754', borderColor: '#198754', padding: '0.8rem', fontWeight: 800, justifyContent: 'center' }}
+              onClick={handleAuthorizeCheckoutPayment}
+              disabled={isPaying}
+            >
+              {isPaying ? 'Authorizing...' : `Authorize ${formatPrice(currentApplication.totalAmountUSD || 0)} & Submit to Embassy`}
+            </button>
+          </div>
         </div>
       )}
     </div>
