@@ -627,13 +627,15 @@ export const SuperAdminPanel: React.FC = () => {
     return app.status === visaAppStatusFilter;
   });
 
-  const handleUpdateVisaStatus = async (app: any, nextStatus: string, courierAwb?: string) => {
+  const handleUpdateVisaStatus = async (app: any, nextStatus: string, courierAwb?: string, extra?: { issuedVisaPdfUrl?: string; rejectionReason?: string }) => {
     const isMongo = /^[a-f0-9]{24}$/i.test(String(app.id || app._id));
     if (isMongo) {
       try {
         await visaAppsApi.updateStatus(app.id || app._id, {
           status: nextStatus,
           courierAwb: courierAwb !== undefined ? courierAwb : app.courierAwb,
+          issuedVisaPdfUrl: extra?.issuedVisaPdfUrl ?? app.issuedVisaPdfUrl,
+          rejectionReason: extra?.rejectionReason ?? app.rejectionReason,
           note: courierAwb ? `Courier AWB ${courierAwb} attached (${nextStatus})` : `Status updated to ${nextStatus} by Super Admin`
         });
         const r = await visaAppsApi.listAll();
@@ -1401,35 +1403,73 @@ export const SuperAdminPanel: React.FC = () => {
                         </select>
                       </td>
                       <td style={{ padding: '12px 14px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                        {app.flowType === 'sticker' || app.doorstepAddress ? (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                            {app.doorstepAddress && (
-                              <div>
-                                <span style={{ fontWeight: 700, color: '#d97706' }}>📦 Doorstep:</span> {app.doorstepAddress.city} ({app.doorstepAddress.pickupSlot})
-                              </div>
-                            )}
-                            <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-                              <input
-                                type="text"
-                                className="form-input"
-                                style={{ fontSize: '0.72rem', padding: '2px 6px', width: 120 }}
-                                placeholder="Courier AWB #"
-                                value={courierAwbInputs[app.id] ?? app.courierAwb ?? ''}
-                                onChange={e => setCourierAwbInputs({ ...courierAwbInputs, [app.id]: e.target.value })}
-                              />
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-secondary"
-                                style={{ fontSize: '0.68rem', padding: '2px 7px' }}
-                                onClick={() => handleUpdateVisaStatus(app, app.status === 'embassy_processing' ? 'courier_dispatched' : app.status, courierAwbInputs[app.id] ?? app.courierAwb ?? '')}
-                              >
-                                Save AWB
-                              </button>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          {Array.isArray(app.applicants) && app.applicants.some((a: any) => a.passportScanUrl || a.photoUrl) && (
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              {app.applicants.map((a: any, idx: number) => (
+                                <React.Fragment key={idx}>
+                                  {a.passportScanUrl && (
+                                    <a href={a.passportScanUrl} target="_blank" rel="noopener noreferrer" style={{ color: '#0F4CA4', fontWeight: 700, textDecoration: 'underline' }}>
+                                      🛂 Passport #{idx + 1}
+                                    </a>
+                                  )}
+                                  {a.photoUrl && (
+                                    <a href={a.photoUrl} target="_blank" rel="noopener noreferrer" style={{ color: '#6d28d9', fontWeight: 700, textDecoration: 'underline' }}>
+                                      📸 Photo #{idx + 1}
+                                    </a>
+                                  )}
+                                </React.Fragment>
+                              ))}
                             </div>
-                          </div>
-                        ) : (
-                          <span>100% Digital e-Visa</span>
-                        )}
+                          )}
+                          {app.flowType === 'sticker' || app.doorstepAddress ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                              {app.doorstepAddress && (
+                                <div>
+                                  <span style={{ fontWeight: 700, color: '#d97706' }}>📦 Doorstep:</span> {app.doorstepAddress.city} ({app.doorstepAddress.pickupSlot})
+                                </div>
+                              )}
+                              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                                <input
+                                  type="text"
+                                  className="form-input"
+                                  style={{ fontSize: '0.72rem', padding: '2px 6px', width: 120 }}
+                                  placeholder="Courier AWB #"
+                                  value={courierAwbInputs[app.id] ?? app.courierAwb ?? ''}
+                                  onChange={e => setCourierAwbInputs({ ...courierAwbInputs, [app.id]: e.target.value })}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-secondary"
+                                  style={{ fontSize: '0.68rem', padding: '2px 7px' }}
+                                  onClick={() => handleUpdateVisaStatus(app, app.status === 'embassy_processing' ? 'courier_dispatched' : app.status, courierAwbInputs[app.id] ?? app.courierAwb ?? '')}
+                                >
+                                  Save AWB
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                              <span>100% Digital e-Visa</span>
+                              <label style={{ fontSize: '0.7rem', color: '#0F4CA4', fontWeight: 700, cursor: 'pointer', textDecoration: 'underline' }}>
+                                {app.issuedVisaPdfUrl ? '✓ e-Visa Attached (Replace)' : '📎 Attach Issued e-Visa'}
+                                <input
+                                  type="file"
+                                  accept=".pdf,image/*"
+                                  style={{ display: 'none' }}
+                                  onChange={async (e) => {
+                                    const file = e.target.files?.[0];
+                                    if (!file) return;
+                                    const uploaded = await visaAppsApi.uploadDoc(file).catch(() => null);
+                                    if (uploaded?.url) {
+                                      await handleUpdateVisaStatus(app, 'approved', undefined, { issuedVisaPdfUrl: uploaded.url });
+                                    }
+                                  }}
+                                />
+                              </label>
+                            </div>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}

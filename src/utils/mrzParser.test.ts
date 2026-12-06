@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parsePassportMrz, calcMrzCheckDigit, checkSixMonthValidity } from './mrzParser';
+import { parsePassportMrz, calcMrzCheckDigit, checkSixMonthValidity, extractMrzFromOcrText } from './mrzParser';
 
 describe('ICAO 9303 TD3 MRZ Parser', () => {
   it('computes valid ICAO MRZ check digits', () => {
@@ -28,5 +28,18 @@ describe('ICAO 9303 TD3 MRZ Parser', () => {
     expect(warning).toContain('6 months');
     const ok = checkSixMonthValidity('2027-08-01', '2026-11-30');
     expect(ok).toBeUndefined();
+  });
+
+  it('extracts TD3 MRZ from noisy multi-line OCR text', () => {
+    const noisyOcr = `
+      REPUBLIC OF INDIA
+      SURNAME: KUMAR
+      P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<
+      L898902C36UTO7408122F1204159ZE184226B<<<<<10
+    `;
+    const extracted = extractMrzFromOcrText(noisyOcr, '2011-01-01');
+    expect(extracted).not.toBeNull();
+    expect(extracted?.fullName).toBe('ANNA MARIA ERIKSSON');
+    expect(extracted?.passportNumber).toBe('L898902C3');
   });
 });

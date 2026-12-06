@@ -350,13 +350,22 @@ export const visaAppsApi = {
   create: (data: any) => request<ApiResponse<any>>('POST', '/visa-applications', data),
   track: (trackingId: string) => request<ApiResponse<any>>('GET', `/visa-applications/track/${encodeURIComponent(trackingId)}`),
   pay: (id: string) => request<ApiResponse<any>>('POST', `/visa-applications/${id}/pay`, {}),
+  createOrder: (id: string) => request<ApiResponse<{ orderId: string; amount: number; currency: string; key: string }>>('POST', `/visa-applications/${id}/create-order`, {}),
+  verifyPayment: (id: string, payload: Record<string, string> = {}) => request<ApiResponse<any>>('POST', `/visa-applications/${id}/verify-payment`, payload),
+  uploadDoc: async (file: File): Promise<{ url: string; filename: string } | null> => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch(`${BASE_URL}/visa-applications/upload-doc`, { method: 'POST', body: fd });
+    const json = await res.json();
+    return json.success ? json.data : null;
+  },
   listAll: (params: { status?: string; flowType?: string } = {}) => {
     const qs = new URLSearchParams();
     if (params.status && params.status !== 'all') qs.set('status', params.status);
     if (params.flowType && params.flowType !== 'all') qs.set('flowType', params.flowType);
     return request<ApiResponse<any[]>>('GET', `/visa-applications?${qs.toString()}`, undefined, true);
   },
-  updateStatus: (id: string, data: { status?: string; courierAwb?: string; adminNotes?: string; note?: string }) =>
+  updateStatus: (id: string, data: { status?: string; courierAwb?: string; adminNotes?: string; note?: string; issuedVisaPdfUrl?: string; rejectionReason?: string }) =>
     request<ApiResponse<any>>('PATCH', `/visa-applications/${id}/status`, data, true)
 };
 
