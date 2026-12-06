@@ -35,7 +35,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import jsPDF from 'jspdf';
-import { packagesApi, bookingsApi, paymentsApi } from '../../services/apiClient';
+import { packagesApi, bookingsApi, paymentsApi, promosApi } from '../../services/apiClient';
 import { holidayBackend } from '../../services/holidayService';
 import { useToast } from '../Toast';
 
@@ -114,6 +114,10 @@ export const HolidaysModule: React.FC = () => {
   const [drawerCustomerEmail, setDrawerCustomerEmail] = useState('');
   const [drawerCustomerPhone, setDrawerCustomerPhone] = useState('');
   const [drawerHotelTier, setDrawerHotelTier] = useState<'Comfort' | 'Superior' | 'Luxury 5-Star'>('Superior');
+  const [promoInput, setPromoInput] = useState('');
+  const [appliedPromo, setAppliedPromo] = useState<{ code: string; discountAmountUSD: number; finalAmountUSD: number; description?: string } | null>(null);
+  const [promoError, setPromoError] = useState<string | null>(null);
+  const [isValidatingPromo, setIsValidatingPromo] = useState(false);
 
   // PDP "Want us to call you?" Quick Lead State
   const [callbackPhone, setCallbackPhone] = useState('');
@@ -338,6 +342,39 @@ export const HolidaysModule: React.FC = () => {
     confetti({ particleCount: 40, spread: 60, origin: { y: 0.6 } });
   };
 
+  // Server-side Promo Validation inside Drawer
+  const handleApplyPromo = async () => {
+    if (!selectedPackage || !promoInput.trim()) return;
+    setPromoError(null);
+    setIsValidatingPromo(true);
+    const currentTotal = calculateDrawerTotalPrice(selectedPackage);
+    const hasGroupOffer = drawerAdults >= 4 && (adminHolidayConfig.groupDiscountPercent || 0) > 0;
+    try {
+      const res = await promosApi.validate({
+        code: promoInput.trim().toUpperCase(),
+        packageId: selectedPackage.id,
+        bookingAmountUSD: currentTotal,
+        customerEmail: drawerCustomerEmail.trim() || undefined,
+        customerPhone: drawerCustomerPhone.trim() || undefined,
+        hasOtherOfferApplied: hasGroupOffer
+      });
+      if (res.success && res.data) {
+        setAppliedPromo({
+          code: res.data.code,
+          discountAmountUSD: res.data.discountAmountUSD,
+          finalAmountUSD: res.data.finalAmountUSD,
+          description: res.data.description
+        });
+        toast.show(`Promo ${res.data.code} applied (-$${res.data.discountAmountUSD})`, 'success');
+      }
+    } catch (err: any) {
+      setAppliedPromo(null);
+      setPromoError(err?.message || 'Promo code cannot be applied');
+    } finally {
+      setIsValidatingPromo(false);
+    }
+  };
+
   // Handle Instant Booking from Drawer
   const handleCompleteDrawerBooking = async () => {
     if (!selectedPackage) return;
@@ -346,7 +383,8 @@ export const HolidaysModule: React.FC = () => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(drawerCustomerEmail)) { toast.show('Please enter a valid email.', 'error'); return; }
     const phoneClean = (drawerCustomerPhone || '').replace(/[^0-9]/g, '');
     if (phoneClean.length < 10) { toast.show('Please enter a valid mobile number.', 'error'); return; }
-    const totalAmount = calculateDrawerTotalPrice(selectedPackage);
+    const baseTotalAmount = calculateDrawerTotalPrice(selectedPackage);
+    const totalAmount = appliedPromo ? Math.max(0, baseTotalAmount - appliedPromo.discountAmountUSD) : baseTotalAmount;
     const wholesale = Math.round(selectedPackage.wholesaleCost * drawerAdults);
     const markupAmount = Math.max(0, totalAmount - wholesale);
 
@@ -357,6 +395,7 @@ export const HolidaysModule: React.FC = () => {
 
     let ref = '';
     let backendId = '';
+    let serverTotal = totalAmount;
     try {
       const res = await bookingsApi.create({
         packageId: selectedPackage.id,
@@ -369,10 +408,23 @@ export const HolidaysModule: React.FC = () => {
         departureCitySelected: drawerDepartureCity,
         hotelTierSelected: tierMap[drawerHotelTier] || 'deluxe',
         activitySwaps: activitySwaps.map(s => ({ dayNumber: s.dayNumber, chosenActivityId: s.chosenActivityId, chosenActivityTitle: s.chosenActivityTitle, priceDelta: s.priceDelta })),
-        specialRequests: `Inquiry via TravelPulse Online Desk. Tier: ${drawerHotelTier}, Departure Hub: Ex-${drawerDepartureCity}`
+        promoCode: appliedPromo?.code,
+        hasOtherOfferApplied: drawerAdults >= 4 && (adminHolidayConfig.groupDiscountPercent || 0) > 0,
+        specialRequests: `Inquiry via TravelPulse Online Desk. Tier: ${drawerHotelTier}, Departure Hub: Ex-${drawerDepartureCity}${appliedPromo ? `, Promo: ${appliedPromo.code}` : ''}`
       });
-      if (res.success && res.data) { ref = res.data.bookingRef; backendId = res.data._id; }
-    } catch { /* offline fallback */ }
+      if (res.success && res.data) {
+        ref = res.data.bookingRef;
+        backendId = res.data._id;
+        if (typeof res.data.totalAmountUSD === 'number') serverTotal = res.data.totalAmountUSD;
+      }
+    } catch (err: any) {
+      if (appliedPromo && err?.message) {
+        setPromoError(err.message);
+        setAppliedPromo(null);
+        toast.show(err.message, 'error');
+        return;
+      }
+    }
 
     const newBooking = createHolidayBooking({
       packageId: selectedPackage.id,
@@ -387,7 +439,9 @@ export const HolidaysModule: React.FC = () => {
       paxAdults: drawerAdults,
       paxChildren: drawerChildren,
       selectedHotelTier: drawerHotelTier,
-      totalAmountUSD: totalAmount,
+      totalAmountUSD: serverTotal,
+      promoCode: appliedPromo?.code,
+      promoDiscountUSD: appliedPromo?.discountAmountUSD,
       wholesaleCostUSD: wholesale,
       markupAmountUSD: markupAmount,
       status: 'inquiry_received',
@@ -402,6 +456,8 @@ export const HolidaysModule: React.FC = () => {
     }
 
     setBookingSuccessRef(ref || newBooking.bookingReference);
+    setAppliedPromo(null);
+    setPromoInput('');
     setIsCalculatorDrawerOpen(false);
     confetti({ particleCount: 90, spread: 80, origin: { y: 0.5 } });
   };
@@ -1605,11 +1661,61 @@ export const HolidaysModule: React.FC = () => {
                   {drawerChildren > 0 && <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Children x {drawerChildren} (60%)</span><span>{formatPrice(Math.round(getPackageSellingPrice(selectedPackage) * drawerTierMult * 0.6 * drawerChildren))}</span></div>}
                   {drawerAdults >= 4 && adminHolidayConfig.groupDiscountPercent > 0 && <div style={{ display: 'flex', justifyContent: 'space-between', color: '#198754' }}><span>Group discount</span><span>-{adminHolidayConfig.groupDiscountPercent}%</span></div>}
                   {activitySwaps.length > 0 && <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Activity upgrades</span><span>+${activitySwaps.reduce((s, a) => s + (a.priceDelta || 0), 0)}</span></div>}
+                  {appliedPromo && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#059669', fontWeight: 700 }}>
+                      <span>Promo ({appliedPromo.code})</span>
+                      <span>-{formatPrice(appliedPromo.discountAmountUSD)}</span>
+                    </div>
+                  )}
                 </div>
+
+                {/* Promo Code Input */}
+                <div style={{ marginBottom: 12 }}>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      type="text"
+                      className="form-input"
+                      style={{ fontSize: '0.8rem', padding: '0.4rem 0.65rem', textTransform: 'uppercase' }}
+                      placeholder="Have a repeat / promo code?"
+                      value={promoInput}
+                      onChange={e => { setPromoInput(e.target.value.toUpperCase()); setPromoError(null); }}
+                    />
+                    {appliedPromo ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => { setAppliedPromo(null); setPromoInput(''); setPromoError(null); }}
+                      >
+                        Remove
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        style={{ background: '#0F4CA4', borderColor: '#0F4CA4', whiteSpace: 'nowrap' }}
+                        onClick={handleApplyPromo}
+                        disabled={isValidatingPromo || !promoInput.trim()}
+                      >
+                        {isValidatingPromo ? '...' : 'Apply'}
+                      </button>
+                    )}
+                  </div>
+                  {promoError && (
+                    <div style={{ fontSize: '0.74rem', color: '#dc2626', fontWeight: 700, marginTop: 4 }}>
+                      ⚠️ {promoError}
+                    </div>
+                  )}
+                  {appliedPromo && (
+                    <div style={{ fontSize: '0.74rem', color: '#059669', fontWeight: 700, marginTop: 4 }}>
+                      ✓ Saved {formatPrice(appliedPromo.discountAmountUSD)}{appliedPromo.description ? ` — ${appliedPromo.description}` : ''}
+                    </div>
+                  )}
+                </div>
+
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 12 }}>
                   <span style={{ fontSize: '0.85rem', color: '#667085', fontWeight: 600 }}>Total Package Price:</span>
                   <span style={{ fontSize: '1.8rem', fontWeight: 900, color: '#0F4CA4' }}>
-                    {formatPrice(drawerTotal)}
+                    {formatPrice(appliedPromo ? Math.max(0, drawerTotal - appliedPromo.discountAmountUSD) : drawerTotal)}
                   </span>
                 </div>
 

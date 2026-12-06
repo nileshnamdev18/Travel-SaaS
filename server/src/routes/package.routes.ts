@@ -178,9 +178,14 @@ router.post(
     }
     try {
       const slug = req.body.slug || req.body.id || (req.body.title ? req.body.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) : undefined);
+      const packageCode = req.body.packageCode || `PKG-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+      const status = req.body.status || (req.body.isActive === false ? 'draft' : 'active');
       const pkg = await HolidayPackage.create({
         ...req.body,
         slug,
+        packageCode,
+        status,
+        isActive: status === 'active',
         createdBy: req.user!._id
       });
       res.status(201).json({ success: true, message: 'Package created', data: pkg });
@@ -201,6 +206,11 @@ router.put(
       const updateData = { ...req.body };
       delete updateData._id;
       delete updateData.id;
+      if (updateData.status) {
+        updateData.isActive = updateData.status === 'active';
+      } else if (typeof updateData.isActive === 'boolean') {
+        updateData.status = updateData.isActive ? 'active' : 'archived';
+      }
 
       const pkg = await HolidayPackage.findOneAndUpdate(
         buildPackageQuery(req.params.id),
@@ -227,6 +237,11 @@ router.patch(
       const updateData = { ...req.body };
       delete updateData._id;
       delete updateData.id;
+      if (updateData.status) {
+        updateData.isActive = updateData.status === 'active';
+      } else if (typeof updateData.isActive === 'boolean') {
+        updateData.status = updateData.isActive ? 'active' : 'archived';
+      }
 
       const pkg = await HolidayPackage.findOneAndUpdate(
         buildPackageQuery(req.params.id),

@@ -7,6 +7,15 @@ import { AdminConfig } from '../models/AdminConfig.model';
 import { authenticate, requireAdmin, AuthRequest } from '../middleware/auth.middleware';
 import { generateBookingRef } from '../utils/jwt.utils';
 import { sendBookingEmail } from '../utils/email.utils';
+import { PromoCode } from '../models/PromoCode.model';
+import { PromoRedemption } from '../models/PromoRedemption.model';
+import {
+  validatePromoForCheckout,
+  releaseRedemptionForBooking,
+  autoIssueRepeatPromoOnCompletion,
+  normalizeEmail,
+  normalizePhone
+} from '../utils/promo.utils';
 
 const router = Router();
 
@@ -49,7 +58,7 @@ router.post(
         adults = 2, children = 0, rooms = 1,
         hotelTierSelected = 'standard', departureCitySelected = 'Mumbai',
         activitySwaps = [], specialRequests,
-        customerName, customerEmail, departureId
+        customerName, customerEmail, departureId, promoCode, hasOtherOfferApplied
       } = req.body;
 
       // Fetch package
@@ -70,7 +79,33 @@ router.post(
         .reduce((sum: number, s) => sum + (s.priceDelta || 0), 0);
       const priceWithMarkup = basePerPerson * (1 + markupPct / 100);
       const priceAfterDiscount = priceWithMarkup * (1 - discountPct / 100);
-      const totalAmountUSD = Math.round((priceAfterDiscount + activityExtra) * (adults + children * 0.5) * rooms * 100) / 100;
+      const prePromoTotalUSD = Math.round((priceAfterDiscount + activityExtra) * (adults + children * 0.5) * rooms * 100) / 100;
+
+      // Server-side Promo Validation (never trust frontend amounts)
+      let totalAmountUSD = prePromoTotalUSD;
+      let appliedPromoCode: string | undefined;
+      let promoDiscountUSD = 0;
+      let validatedPromoId: mongoose.Types.ObjectId | undefined;
+
+      if (promoCode && String(promoCode).trim()) {
+        const promoCheck = await validatePromoForCheckout({
+          code: String(promoCode),
+          packageId: pkg._id.toString(),
+          bookingAmountUSD: prePromoTotalUSD,
+          customerId: user?._id?.toString(),
+          customerEmail: customerEmail || user?.email,
+          customerPhone,
+          hasOtherOfferApplied: Boolean(hasOtherOfferApplied)
+        });
+        if (!promoCheck.valid) {
+          res.status(400).json({ success: false, message: promoCheck.reason || 'Invalid promo code' });
+          return;
+        }
+        appliedPromoCode = promoCheck.promo!.code;
+        promoDiscountUSD = promoCheck.discountAmountUSD;
+        totalAmountUSD = promoCheck.finalAmountUSD;
+        validatedPromoId = promoCheck.promo!._id as mongoose.Types.ObjectId;
+      }
 
       const booking = await HolidayBooking.create({
         bookingRef: generateBookingRef('TCH'),
@@ -91,11 +126,28 @@ router.post(
         basePricePerPerson: basePerPerson,
         markup: markupPct,
         discountPercent: discountPct,
+        promoCode: appliedPromoCode,
+        promoDiscountUSD,
         totalAmountUSD,
+        amountPaidUSD: 0,
         activitySwaps,
         specialRequests,
         status: 'inquiry_received'
       });
+
+      if (validatedPromoId && appliedPromoCode) {
+        await PromoRedemption.create({
+          promoId: validatedPromoId,
+          code: appliedPromoCode,
+          bookingId: booking._id,
+          customerId: user?._id,
+          customerEmail: normalizeEmail(booking.customerEmail),
+          customerPhone: normalizePhone(booking.customerPhone),
+          discountAmountUSD: promoDiscountUSD,
+          status: 'reserved'
+        });
+        await PromoCode.updateOne({ _id: validatedPromoId }, { $inc: { usageCount: 1 } });
+      }
 
       // Send confirmation email (fire-and-forget)
       sendBookingEmail(
@@ -195,11 +247,25 @@ router.patch(
       return;
     }
     try {
-      const booking = await HolidayBooking.findByIdAndUpdate(
+      const updatePayload: Record<string, unknown> = { status: req.body.status, adminNotes: req.body.adminNotes };
+      if (req.body.amountPaidUSD !== undefined) updatePayload.amountPaidUSD = Number(req.body.amountPaidUSD);
+      if (req.body.paymentStatus) updatePayload.paymentStatus = req.body.paymentStatus;
+
+      let booking = await HolidayBooking.findByIdAndUpdate(
         req.params.id,
-        { status: req.body.status, adminNotes: req.body.adminNotes },
+        updatePayload,
         { new: true }
       );
+      if (!booking) { res.status(404).json({ success: false, message: 'Booking not found' }); return; }
+
+      if (req.body.status === 'cancelled' || req.body.paymentStatus === 'refunded') {
+        await releaseRedemptionForBooking(booking._id, `Booking ${req.body.status}`);
+      } else if (req.body.status === 'completed' && !booking.issuedPromoCode) {
+        const issued = await autoIssueRepeatPromoOnCompletion(booking);
+        if (issued) {
+          booking = await HolidayBooking.findById(booking._id);
+        }
+      }
       if (!booking) { res.status(404).json({ success: false, message: 'Booking not found' }); return; }
       sendBookingEmail(
         booking.customerEmail,

@@ -79,6 +79,9 @@ export interface IHolidayPackage extends Document {
   isFeatured: boolean;
   isTrending: boolean;
   isActive: boolean;
+  status: 'active' | 'draft' | 'archived';
+  packageCode?: string;
+  bookingsCount: number;
   slug?: string;
   rating: number;
   reviewCount: number;
@@ -97,6 +100,7 @@ const HolidayPackageSchema = new Schema<IHolidayPackage>(
   {
     title: { type: String, required: true, trim: true },
     slug: { type: String, trim: true, sparse: true, index: true },
+    packageCode: { type: String, trim: true, uppercase: true, sparse: true, index: true },
     destination: { type: String, required: true, trim: true },
     destinationType: { type: String, enum: ['domestic', 'international'], required: true },
     region: { type: String, default: '' },
@@ -118,6 +122,8 @@ const HolidayPackageSchema = new Schema<IHolidayPackage>(
     isFeatured: { type: Boolean, default: false },
     isTrending: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
+    status: { type: String, enum: ['active', 'draft', 'archived'], default: 'active', index: true },
+    bookingsCount: { type: Number, default: 0, min: 0 },
     rating: { type: Number, default: 4.5, min: 0, max: 5 },
     reviewCount: { type: Number, default: 120, min: 0 },
     discountPercent: { type: Number, default: 0, min: 0, max: 100 },

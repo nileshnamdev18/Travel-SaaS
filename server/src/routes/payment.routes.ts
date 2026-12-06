@@ -2,6 +2,9 @@ import { Router, Response } from 'express';
 import { body, validationResult } from 'express-validator';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { HolidayBooking } from '../models/HolidayBooking.model';
+import { HolidayPackage } from '../models/HolidayPackage.model';
+import { PromoRedemption } from '../models/PromoRedemption.model';
+import { releaseRedemptionForBooking } from '../utils/promo.utils';
 
 const router = Router();
 
@@ -74,14 +77,22 @@ router.post('/verify', [
       const crypto = require('crypto');
       const expected = crypto.createHmac('sha256', process.env.RAZORPAY_KEY_SECRET).update(`${razorpay_order_id}|${razorpay_payment_id}`).digest('hex');
       if (expected !== razorpay_signature) {
+        await releaseRedemptionForBooking(booking._id, 'Payment signature mismatch');
         res.status(400).json({ success: false, message: 'Invalid payment signature' }); return;
       }
     }
     const updated = await HolidayBooking.findByIdAndUpdate(
       req.body.bookingId,
-      { paymentStatus: 'paid', status: 'confirmed' },
+      { paymentStatus: 'paid', status: 'confirmed', amountPaidUSD: booking.totalAmountUSD },
       { new: true }
     );
+    await PromoRedemption.updateMany(
+      { bookingId: booking._id, status: 'reserved' },
+      { $set: { status: 'redeemed' } }
+    );
+    if (booking.packageId) {
+      await HolidayPackage.updateOne({ _id: booking.packageId }, { $inc: { bookingsCount: 1 } });
+    }
     res.json({ success: true, message: 'Payment verified', data: updated });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err?.message || 'Verification failed' });

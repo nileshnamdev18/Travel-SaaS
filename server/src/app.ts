@@ -16,6 +16,7 @@ import uploadRoutes from './routes/upload.routes';
 import reviewRoutes from './routes/review.routes';
 import paymentRoutes from './routes/payment.routes';
 import leadRoutes from './routes/lead.routes';
+import promoRoutes from './routes/promo.routes';
 import { visaDestinationsRouter, visaApplicationsRouter } from './routes/visa.routes';
 
 dotenv.config();
@@ -51,6 +52,7 @@ export function createApp() {
   app.use('/api/config', configRoutes);
   app.use('/api/payments', paymentRoutes);
   app.use('/api/leads', leadRoutes);
+  app.use('/api/promos', promoRoutes);
   app.use('/api/visas', visaDestinationsRouter);
   app.use('/api/visa-applications', visaApplicationsRouter);
 

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
-import { checkApiHealth, packagesApi, adminApi, bookingsApi, visaAppsApi } from '../../services/apiClient';
+import { checkApiHealth, packagesApi, adminApi, bookingsApi, visaAppsApi, promosApi } from '../../services/apiClient';
 import { holidayBackend } from '../../services/holidayService';
 import { 
   ShieldCheck, 
@@ -114,8 +114,10 @@ export const SuperAdminPanel: React.FC = () => {
 
   useEffect(() => {
     if (isDbConnected) {
-      adminApi.allBookings({ limit: 100 }).then(r => setAdminHolidayBookings(r.data || [])).catch(() => {});
       visaAppsApi.listAll().then(r => setAdminVisaApps(r.data || [])).catch(() => {});
+      adminApi.listExports().then(r => setExportJobs(r.data || [])).catch(() => {});
+      promosApi.list().then(r => setAdminPromos(r.data || [])).catch(() => {});
+      promosApi.redemptions().then(r => setPromoRedemptions(r.data || [])).catch(() => {});
     }
   }, [isDbConnected]);
   
@@ -265,12 +267,152 @@ export const SuperAdminPanel: React.FC = () => {
   const [visaAppStatusFilter, setVisaAppStatusFilter] = useState<string>('all');
   const [adminVisaApps, setAdminVisaApps] = useState<any[] | null>(null);
   const [courierAwbInputs, setCourierAwbInputs] = useState<Record<string, string>>({});
-  const [holidayBookingStatusFilter, setHolidayBookingStatusFilter] = useState<string>('all');
+  const [holidayBookingStatusFilter, setHolidayBookingStatusFilter] = useState<string>(() => new URLSearchParams(window.location.search).get('bookingStage') || 'all');
+  const [bookingSort, setBookingSort] = useState<string>(() => new URLSearchParams(window.location.search).get('bookingSort') || 'created_desc');
+  const [bookingSearch, setBookingSearch] = useState<string>(() => new URLSearchParams(window.location.search).get('bookingSearch') || '');
   const [kanbanViewMode, setKanbanViewMode] = useState<'kanban' | 'table'>('kanban');
   const [expandedBookingId, setExpandedBookingId] = useState<string | null>(null);
   const [adminNoteInputs, setAdminNoteInputs] = useState<Record<string, string>>({});
   const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
   const [copiedQuoteId, setCopiedQuoteId] = useState<string | null>(null);
+
+  // Bookings Export state
+  const EXPORT_COLUMNS_ALL = [
+    { key: 'bookingId', label: 'Booking ID' },
+    { key: 'customer', label: 'Customer' },
+    { key: 'phone', label: 'Phone' },
+    { key: 'email', label: 'Email' },
+    { key: 'package', label: 'Package' },
+    { key: 'travelDate', label: 'Travel Date' },
+    { key: 'pax', label: 'Pax' },
+    { key: 'amount', label: 'Amount' },
+    { key: 'paidDue', label: 'Paid / Due' },
+    { key: 'stage', label: 'Stage' },
+    { key: 'promoUsed', label: 'Promo Used' },
+    { key: 'createdDate', label: 'Created Date' }
+  ];
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportFormat, setExportFormat] = useState<'csv' | 'xlsx'>('csv');
+  const [exportScope, setExportScope] = useState<'filtered' | 'all'>('filtered');
+  const [exportColumns, setExportColumns] = useState<string[]>(EXPORT_COLUMNS_ALL.map(c => c.key));
+  const [exportBackground, setExportBackground] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportJobs, setExportJobs] = useState<any[]>([]);
+
+  // Admin Package Catalog search, filter, sort & pagination state
+  const [pkgSearch, setPkgSearch] = useState<string>(() => new URLSearchParams(window.location.search).get('pkgSearch') || '');
+  const [debouncedPkgSearch, setDebouncedPkgSearch] = useState(pkgSearch);
+  const [pkgDest, setPkgDest] = useState<string>(() => new URLSearchParams(window.location.search).get('pkgDest') || 'all');
+  const [pkgStatus, setPkgStatus] = useState<string>(() => new URLSearchParams(window.location.search).get('pkgStatus') || 'all');
+  const [pkgDuration, setPkgDuration] = useState<string>(() => new URLSearchParams(window.location.search).get('pkgDuration') || 'all');
+  const [pkgMinPrice, setPkgMinPrice] = useState<string>(() => new URLSearchParams(window.location.search).get('pkgMinPrice') || '');
+  const [pkgMaxPrice, setPkgMaxPrice] = useState<string>(() => new URLSearchParams(window.location.search).get('pkgMaxPrice') || '');
+  const [pkgSort, setPkgSort] = useState<string>(() => new URLSearchParams(window.location.search).get('pkgSort') || 'newest');
+  const [pkgPage, setPkgPage] = useState<number>(() => Math.max(1, parseInt(new URLSearchParams(window.location.search).get('pkgPage') || '1') || 1));
+  const PKG_PAGE_SIZE = 10;
+  const [adminCatalogResult, setAdminCatalogResult] = useState<{ items: any[]; total: number; pages: number; destinations: string[] } | null>(null);
+
+  // Admin Promo Codes state
+  const [adminPromos, setAdminPromos] = useState<any[]>([]);
+  const [promoRedemptions, setPromoRedemptions] = useState<any[]>([]);
+  const [promoSearch, setPromoSearch] = useState('');
+  const [showPromoModal, setShowPromoModal] = useState(false);
+  const [editingPromoId, setEditingPromoId] = useState<string | null>(null);
+  const initialPromoForm = {
+    code: '',
+    description: '',
+    discountType: 'percentage' as 'percentage' | 'flat',
+    discountValue: 10,
+    maxDiscountCapUSD: 150,
+    appliesTo: 'all' as 'all' | 'specific_packages' | 'destinations_categories',
+    targetPackageIds: [] as string[],
+    targetDestinations: '',
+    targetCategories: '',
+    eligibility: 'repeat_customers' as 'everyone' | 'new_customers' | 'repeat_customers',
+    repeatCondition: 'any' as 'any' | 'same_package' | 'specific_package_or_category',
+    repeatTargetPackageIds: [] as string[],
+    repeatTargetCategories: '',
+    lookbackMonths: 12,
+    validFrom: new Date().toISOString().split('T')[0],
+    validTo: new Date(Date.now() + 90 * 86400000).toISOString().split('T')[0],
+    totalUsageLimit: '',
+    perCustomerLimit: 1,
+    minBookingAmountUSD: 0,
+    isActive: true,
+    combinableWithOtherOffers: false
+  };
+  const [promoForm, setPromoForm] = useState(initialPromoForm);
+
+  // Sync URL params for Bookings Sort/Filters and Package Catalog Search/Sort/Page
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const setOrDel = (k: string, v: string, def = '') => {
+      if (v && v !== def) params.set(k, v);
+      else params.delete(k);
+    };
+    setOrDel('bookingSort', bookingSort, 'created_desc');
+    setOrDel('bookingStage', holidayBookingStatusFilter, 'all');
+    setOrDel('bookingSearch', bookingSearch, '');
+    setOrDel('pkgSearch', debouncedPkgSearch, '');
+    setOrDel('pkgDest', pkgDest, 'all');
+    setOrDel('pkgStatus', pkgStatus, 'all');
+    setOrDel('pkgDuration', pkgDuration, 'all');
+    setOrDel('pkgMinPrice', pkgMinPrice, '');
+    setOrDel('pkgMaxPrice', pkgMaxPrice, '');
+    setOrDel('pkgSort', pkgSort, 'newest');
+    setOrDel('pkgPage', String(pkgPage), '1');
+    const qs = params.toString();
+    const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
+    window.history.replaceState(null, '', nextUrl);
+  }, [bookingSort, holidayBookingStatusFilter, bookingSearch, debouncedPkgSearch, pkgDest, pkgStatus, pkgDuration, pkgMinPrice, pkgMaxPrice, pkgSort, pkgPage]);
+
+  // Debounce package search (300ms)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedPkgSearch(pkgSearch);
+      setPkgPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [pkgSearch]);
+
+  // Fetch Bookings from server with sort, stage, and search
+  useEffect(() => {
+    if (!isDbConnected) return;
+    const t = setTimeout(() => {
+      adminApi.allBookings({
+        status: holidayBookingStatusFilter,
+        search: bookingSearch,
+        sort: bookingSort,
+        limit: 100
+      }).then(r => setAdminHolidayBookings(r.data || [])).catch(() => {});
+    }, 200);
+    return () => clearTimeout(t);
+  }, [isDbConnected, holidayBookingStatusFilter, bookingSearch, bookingSort]);
+
+  // Fetch Admin Package Catalog from server with search, filters, sort, pagination
+  useEffect(() => {
+    if (!isDbConnected) return;
+    adminApi.allPackages({
+      search: debouncedPkgSearch,
+      destination: pkgDest,
+      status: pkgStatus,
+      duration: pkgDuration,
+      minPrice: pkgMinPrice,
+      maxPrice: pkgMaxPrice,
+      sort: pkgSort,
+      page: pkgPage,
+      limit: PKG_PAGE_SIZE
+    }).then(r => {
+      if (r.success) {
+        setAdminCatalogResult({
+          items: (r.data || []).map((p: any) => ({ ...p, id: p._id || p.id })),
+          total: r.pagination?.total ?? (r.data || []).length,
+          pages: r.pagination?.pages ?? 1,
+          destinations: r.facets?.destinations || []
+        });
+      }
+    }).catch(() => {});
+  }, [isDbConnected, debouncedPkgSearch, pkgDest, pkgStatus, pkgDuration, pkgMinPrice, pkgMaxPrice, pkgSort, pkgPage, holidayPackages]);
 
   // Marketing Attribution Campaigns Data
   const attributionCampaigns = [
@@ -661,6 +803,11 @@ export const SuperAdminPanel: React.FC = () => {
     paxChildren: b.children ?? b.paxChildren ?? 0,
     selectedHotelTier: (b.hotelTierSelected === 'standard' ? 'Comfort' : b.hotelTierSelected === 'luxury' ? 'Luxury 5-Star' : 'Superior') as any,
     totalAmountUSD: b.totalAmountUSD,
+    amountPaidUSD: b.amountPaidUSD ?? (b.paymentStatus === 'paid' ? b.totalAmountUSD : 0),
+    paymentStatus: b.paymentStatus || 'unpaid',
+    promoCode: b.promoCode,
+    promoDiscountUSD: b.promoDiscountUSD || 0,
+    issuedPromoCode: b.issuedPromoCode,
     wholesaleCostUSD: Math.round((b.basePricePerPerson || 0) * ((b.adults || 0) + (b.children || 0) * 0.5)),
     markupAmountUSD: Math.round(b.totalAmountUSD - (b.basePricePerPerson || 0) * ((b.adults || 0) + (b.children || 0) * 0.5)),
     status: b.status,
@@ -670,10 +817,192 @@ export const SuperAdminPanel: React.FC = () => {
 
   const sourceHolidayBookings = adminHolidayBookings ? adminHolidayBookings.map(mapApiBooking) : holidayBookings;
 
-  const filteredHolidayBookings = sourceHolidayBookings.filter(b => {
-    if (holidayBookingStatusFilter === 'all') return true;
-    return b.status === holidayBookingStatusFilter;
-  });
+  const filteredHolidayBookings = sourceHolidayBookings
+    .filter(b => {
+      if (holidayBookingStatusFilter !== 'all' && b.status !== holidayBookingStatusFilter) return false;
+      if (bookingSearch.trim()) {
+        const q = bookingSearch.trim().toLowerCase();
+        const hit =
+          (b.bookingReference || '').toLowerCase().includes(q) ||
+          (b.customerName || '').toLowerCase().includes(q) ||
+          (b.customerEmail || '').toLowerCase().includes(q) ||
+          (b.customerPhone || '').toLowerCase().includes(q) ||
+          (b.packageTitle || '').toLowerCase().includes(q) ||
+          (b.promoCode || '').toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (bookingSort === 'created_asc') return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+      if (bookingSort === 'travel_asc') return String(a.travelDate || '').localeCompare(String(b.travelDate || ''));
+      if (bookingSort === 'travel_desc') return String(b.travelDate || '').localeCompare(String(a.travelDate || ''));
+      if (bookingSort === 'amount_desc') return (b.totalAmountUSD || 0) - (a.totalAmountUSD || 0);
+      if (bookingSort === 'amount_asc') return (a.totalAmountUSD || 0) - (b.totalAmountUSD || 0);
+      if (bookingSort === 'customer_asc') return (a.customerName || '').localeCompare(b.customerName || '', undefined, { sensitivity: 'base' });
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+    });
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportBookings = async () => {
+    if (exportColumns.length === 0) {
+      alert('Please select at least one column to export.');
+      return;
+    }
+    setIsExporting(true);
+    try {
+      if (isDbConnected) {
+        const res = await adminApi.exportBookings({
+          format: exportFormat,
+          scope: exportScope,
+          filters: { status: holidayBookingStatusFilter, search: bookingSearch, sort: bookingSort },
+          columns: exportColumns,
+          background: exportBackground
+        });
+        if (res.async) {
+          alert(`Large export started in the background (${res.job?.rowCount ?? 0} rows). You will also receive an email when ready.`);
+          adminApi.listExports().then(r => setExportJobs(r.data || [])).catch(() => {});
+        } else if (res.blob && res.filename) {
+          triggerBlobDownload(res.blob, res.filename);
+          adminApi.listExports().then(r => setExportJobs(r.data || [])).catch(() => {});
+        }
+        setIsExporting(false);
+        return;
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Server export failed, falling back to local CSV.');
+    }
+
+    // Local fallback CSV
+    const rows = exportScope === 'all' ? sourceHolidayBookings : filteredHolidayBookings;
+    const labelMap: Record<string, string> = Object.fromEntries(EXPORT_COLUMNS_ALL.map(c => [c.key, c.label]));
+    const extract = (b: any, key: string) => {
+      if (key === 'bookingId') return b.bookingReference || '';
+      if (key === 'customer') return b.customerName || '';
+      if (key === 'phone') return b.customerPhone || '';
+      if (key === 'email') return b.customerEmail || '';
+      if (key === 'package') return b.packageTitle || '';
+      if (key === 'travelDate') return b.travelDate || '';
+      if (key === 'pax') return `${b.paxAdults || 0}A+${b.paxChildren || 0}C`;
+      if (key === 'amount') return b.totalAmountUSD || 0;
+      if (key === 'paidDue') return `Paid $${b.amountPaidUSD || 0} / Due $${Math.max(0, (b.totalAmountUSD || 0) - (b.amountPaidUSD || 0))}`;
+      if (key === 'stage') return b.status || '';
+      if (key === 'promoUsed') return b.promoCode || '—';
+      if (key === 'createdDate') return b.createdAt || '';
+      return '';
+    };
+    const esc = (v: unknown) => /[",\n]/.test(String(v ?? '')) ? `"${String(v ?? '').replace(/"/g, '""')}"` : String(v ?? '');
+    const lines = [exportColumns.map(k => esc(labelMap[k] || k)).join(',')];
+    rows.forEach(r => lines.push(exportColumns.map(k => esc(extract(r, k))).join(',')));
+    triggerBlobDownload(new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' }), `bookings_${exportScope}.csv`);
+    setIsExporting(false);
+  };
+
+  // Compute Admin Package Catalog view (server-backed when online, local fallback when offline)
+  const localCatalogFiltered = holidayPackages
+    .filter(p => {
+      if (debouncedPkgSearch.trim()) {
+        const q = debouncedPkgSearch.trim().toLowerCase();
+        const hit =
+          (p.title || '').toLowerCase().includes(q) ||
+          (p.destination || '').toLowerCase().includes(q) ||
+          (p.packageCode || '').toLowerCase().includes(q) ||
+          (p.tags || []).some(t => t.toLowerCase().includes(q));
+        if (!hit) return false;
+      }
+      if (pkgDest !== 'all' && !(p.destination || '').toLowerCase().includes(pkgDest.toLowerCase())) return false;
+      const st = p.status || ((p as any).isActive === false ? 'archived' : 'active');
+      if (pkgStatus !== 'all' && st !== pkgStatus) return false;
+      if (pkgDuration === 'short' && p.durationDays > 3) return false;
+      if (pkgDuration === 'medium' && (p.durationDays < 4 || p.durationDays > 7)) return false;
+      if (pkgDuration === 'long' && p.durationDays < 8) return false;
+      if (pkgMinPrice && p.basePrice < Number(pkgMinPrice)) return false;
+      if (pkgMaxPrice && p.basePrice > Number(pkgMaxPrice)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (pkgSort === 'price_asc') return a.basePrice - b.basePrice;
+      if (pkgSort === 'price_desc') return b.basePrice - a.basePrice;
+      if (pkgSort === 'name_asc') return a.title.localeCompare(b.title);
+      if (pkgSort === 'most_booked') return (b.bookingsCount || 0) - (a.bookingsCount || 0);
+      if (pkgSort === 'updated_desc') return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
+      if (pkgSort === 'oldest') return 1;
+      return 0;
+    });
+
+  const catalogTotal = isDbConnected && adminCatalogResult ? adminCatalogResult.total : localCatalogFiltered.length;
+  const catalogPages = isDbConnected && adminCatalogResult ? Math.max(1, adminCatalogResult.pages) : Math.max(1, Math.ceil(localCatalogFiltered.length / PKG_PAGE_SIZE));
+  const catalogPackages = isDbConnected && adminCatalogResult
+    ? adminCatalogResult.items
+    : localCatalogFiltered.slice((pkgPage - 1) * PKG_PAGE_SIZE, pkgPage * PKG_PAGE_SIZE);
+  const catalogDestinations = isDbConnected && adminCatalogResult && adminCatalogResult.destinations.length > 0
+    ? adminCatalogResult.destinations
+    : Array.from(new Set(holidayPackages.map(p => p.destination).filter(Boolean)));
+
+  const handleClearPkgFilters = () => {
+    setPkgSearch('');
+    setDebouncedPkgSearch('');
+    setPkgDest('all');
+    setPkgStatus('all');
+    setPkgDuration('all');
+    setPkgMinPrice('');
+    setPkgMaxPrice('');
+    setPkgSort('newest');
+    setPkgPage(1);
+  };
+
+  // Promo Code CRUD Handlers
+  const handleSavePromo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const payload = {
+      code: promoForm.code.trim().toUpperCase(),
+      description: promoForm.description,
+      discountType: promoForm.discountType,
+      discountValue: Number(promoForm.discountValue),
+      maxDiscountCapUSD: promoForm.discountType === 'percentage' && promoForm.maxDiscountCapUSD ? Number(promoForm.maxDiscountCapUSD) : undefined,
+      appliesTo: promoForm.appliesTo,
+      targetPackageIds: promoForm.appliesTo === 'specific_packages' ? promoForm.targetPackageIds : [],
+      targetDestinations: promoForm.appliesTo === 'destinations_categories' ? promoForm.targetDestinations.split(',').map(s => s.trim()).filter(Boolean) : [],
+      targetCategories: promoForm.appliesTo === 'destinations_categories' ? promoForm.targetCategories.split(',').map(s => s.trim()).filter(Boolean) : [],
+      eligibility: promoForm.eligibility,
+      repeatCondition: promoForm.eligibility === 'repeat_customers' ? promoForm.repeatCondition : 'any',
+      repeatTargetPackageIds: promoForm.repeatCondition === 'specific_package_or_category' ? promoForm.repeatTargetPackageIds : [],
+      repeatTargetCategories: promoForm.repeatCondition === 'specific_package_or_category' ? promoForm.repeatTargetCategories.split(',').map(s => s.trim()).filter(Boolean) : [],
+      lookbackMonths: promoForm.eligibility === 'repeat_customers' && promoForm.lookbackMonths ? Number(promoForm.lookbackMonths) : undefined,
+      validFrom: promoForm.validFrom,
+      validTo: promoForm.validTo,
+      totalUsageLimit: promoForm.totalUsageLimit ? Number(promoForm.totalUsageLimit) : undefined,
+      perCustomerLimit: Number(promoForm.perCustomerLimit) || 1,
+      minBookingAmountUSD: Number(promoForm.minBookingAmountUSD) || 0,
+      isActive: promoForm.isActive,
+      combinableWithOtherOffers: promoForm.combinableWithOtherOffers
+    };
+    try {
+      if (editingPromoId) {
+        await promosApi.patch(editingPromoId, payload);
+      } else {
+        await promosApi.create(payload);
+      }
+      const [pRes, rRes] = await Promise.all([promosApi.list(), promosApi.redemptions()]);
+      if (pRes.success) setAdminPromos(pRes.data || []);
+      if (rRes.success) setPromoRedemptions(rRes.data || []);
+      setShowPromoModal(false);
+      setEditingPromoId(null);
+      setPromoForm(initialPromoForm);
+    } catch (err: any) {
+      alert(err?.message || 'Error saving promo code');
+    }
+  };
 
   // ─── Booking Voucher PDF Generator ───────────────────────────────────────────
   const handleDownloadVoucherPDF = (b: (typeof sourceHolidayBookings)[number]) => {
@@ -2061,17 +2390,17 @@ export const SuperAdminPanel: React.FC = () => {
 
           {/* Sub-section B: Customer Holiday Bookings — Kanban Pipeline */}
           <div className="card" style={{ padding: '1.5rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '1rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '1rem' }}>
               <div>
                 <h3 style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--text-heading)', margin: 0 }}>
-                  Holiday Bookings Pipeline ({sourceHolidayBookings.length} Bookings)
+                  Holiday Bookings Pipeline ({filteredHolidayBookings.length} Bookings)
                 </h3>
                 <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', margin: '4px 0 0' }}>
-                  Drag-free pipeline — click the status dropdown on each card to advance a booking through the fulfillment stages.
+                  Drag-free pipeline — server-side sorted within each stage, with CSV/XLSX export & audit logs.
                 </p>
               </div>
 
-              {/* View toggle + filter */}
+              {/* View toggle + Export */}
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 <button
                   className={`btn btn-sm ${kanbanViewMode === 'kanban' ? 'btn-primary' : 'btn-secondary'}`}
@@ -2087,7 +2416,59 @@ export const SuperAdminPanel: React.FC = () => {
                 >
                   📋 Table View
                 </button>
+                <button
+                  className="btn btn-sm btn-primary"
+                  style={{ fontSize: '0.75rem', background: '#059669', borderColor: '#059669', display: 'flex', alignItems: 'center', gap: 5 }}
+                  onClick={() => {
+                    if (isDbConnected) adminApi.listExports().then(r => setExportJobs(r.data || [])).catch(() => {});
+                    setShowExportModal(true);
+                  }}
+                >
+                  <Download size={13} /> Export CSV / Excel
+                </button>
               </div>
+            </div>
+
+            {/* Pipeline Toolbar: Search + Stage Filter + Server-side Sort */}
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: '1.25rem', alignItems: 'center', padding: '0.75rem', borderRadius: 12, background: 'var(--bg-card-subtle)', border: '1px solid var(--border-color)' }}>
+              <input
+                type="text"
+                className="form-input"
+                style={{ flex: '1 1 220px', fontSize: '0.82rem', padding: '0.45rem 0.75rem' }}
+                placeholder="Search booking ref, customer, phone, package, promo..."
+                value={bookingSearch}
+                onChange={e => setBookingSearch(e.target.value)}
+              />
+              <select
+                className="form-select"
+                style={{ width: 'auto', fontSize: '0.82rem', padding: '0.45rem 0.75rem' }}
+                value={holidayBookingStatusFilter}
+                onChange={e => setHolidayBookingStatusFilter(e.target.value)}
+                title="Filter by Stage"
+              >
+                <option value="all">All Stages</option>
+                <option value="inquiry_received">📥 Inquiry Received</option>
+                <option value="customizing">✏️ Customizing</option>
+                <option value="quote_sent">📤 Quote Sent</option>
+                <option value="confirmed">✅ Confirmed & Paid</option>
+                <option value="completed">🏁 Completed</option>
+                <option value="cancelled">❌ Cancelled</option>
+              </select>
+              <select
+                className="form-select"
+                style={{ width: 'auto', fontSize: '0.82rem', padding: '0.45rem 0.75rem', fontWeight: 700 }}
+                value={bookingSort}
+                onChange={e => setBookingSort(e.target.value)}
+                title="Sort Bookings"
+              >
+                <option value="created_desc">Sort: Newest first</option>
+                <option value="created_asc">Sort: Oldest first</option>
+                <option value="travel_asc">Sort: Travel date (soonest)</option>
+                <option value="travel_desc">Sort: Travel date (latest)</option>
+                <option value="amount_desc">Sort: Amount (high → low)</option>
+                <option value="amount_asc">Sort: Amount (low → high)</option>
+                <option value="customer_asc">Sort: Customer name (A–Z)</option>
+              </select>
             </div>
 
             {/* ── KANBAN VIEW ── */}
@@ -2103,8 +2484,8 @@ export const SuperAdminPanel: React.FC = () => {
               return (
                 <div style={{ overflowX: 'auto', paddingBottom: 8 }}>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(240px, 1fr))', gap: 12, minWidth: 1440 }}>
-                    {COLUMNS.map(col => {
-                      const cards = sourceHolidayBookings.filter(b => b.status === col.key);
+                    {COLUMNS.filter(c => holidayBookingStatusFilter === 'all' || c.key === holidayBookingStatusFilter).map(col => {
+                      const cards = filteredHolidayBookings.filter(b => b.status === col.key);
                       return (
                         <div key={col.key} style={{ background: col.bg, borderRadius: 14, padding: '12px 10px', border: `1.5px solid ${col.color}22` }}>
                           {/* Column header */}
@@ -2176,7 +2557,8 @@ export const SuperAdminPanel: React.FC = () => {
                                           const isMongo = /^[a-f0-9]{24}$/i.test(String(b.id));
                                           if (isMongo) {
                                             bookingsApi.updateStatus(b.id, newStatus, adminNoteInputs[b.id] || b.customNotes || '').then(() => {
-                                              adminApi.allBookings({ limit: 100 }).then(r => setAdminHolidayBookings(r.data || [])).catch(() => {});
+                                              adminApi.allBookings({ status: holidayBookingStatusFilter, search: bookingSearch, sort: bookingSort, limit: 100 }).then(r => setAdminHolidayBookings(r.data || [])).catch(() => {});
+                                              promosApi.list().then(r => setAdminPromos(r.data || [])).catch(() => {});
                                             }).catch(() => {});
                                           } else {
                                             updateHolidayBookingStatus(b.bookingReference, newStatus, 'Status updated by Super Admin');
@@ -2236,6 +2618,19 @@ export const SuperAdminPanel: React.FC = () => {
                                       >
                                         {copiedQuoteId === b.id ? '✓ Quote Link Copied!' : '🔗 Copy Quote Link'}
                                       </button>
+                                      {(b as any).issuedPromoCode && (
+                                        <div style={{ flex: '1 1 100%', marginTop: 4, padding: '6px 8px', borderRadius: 6, background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)', fontSize: '0.7rem' }}>
+                                          <div style={{ fontWeight: 800, color: '#059669' }}>🎁 Reward Issued: {(b as any).issuedPromoCode}</div>
+                                          <button
+                                            type="button"
+                                            className="btn btn-sm btn-secondary"
+                                            style={{ width: '100%', marginTop: 4, fontSize: '0.68rem', padding: '3px 6px', background: '#25D366', color: '#fff', borderColor: '#25D366' }}
+                                            onClick={() => window.open(`https://wa.me/${b.customerPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hi ${b.customerName}! Thank you for completing your ${b.packageTitle} trip with TravelPulse. Here is your exclusive 10% OFF repeat traveler code: ${(b as any).issuedPromoCode} (valid 75 days).`)}`, '_blank')}
+                                          >
+                                            Send Code via WhatsApp
+                                          </button>
+                                        </div>
+                                      )}
                                     </div>
                                   </div>
                                 )}
@@ -2387,13 +2782,13 @@ export const SuperAdminPanel: React.FC = () => {
 
           {/* Sub-section C: Holiday Packages Catalog Management */}
           <div className="card" style={{ padding: '1.5rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '1rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '1rem' }}>
               <div>
                 <h3 style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--text-heading)', margin: 0 }}>
-                  Holiday Packages Catalog ({holidayPackages.length} Active Packages)
+                  Holiday Packages Catalog ({catalogTotal} Packages)
                 </h3>
                 <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', margin: '4px 0 0' }}>
-                  Manage titles, destinations, wholesale rates, live selling prices, and itineraries.
+                  Search by name, destination, code or tags; filter by status/duration/price; sort & paginate.
                 </p>
               </div>
 
@@ -2435,6 +2830,83 @@ export const SuperAdminPanel: React.FC = () => {
               </div>
             </div>
 
+            {/* Catalog Search, Filters & Sort Toolbar */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.65rem', marginBottom: '1.1rem', padding: '0.85rem', borderRadius: 12, background: 'var(--bg-card-subtle)', border: '1px solid var(--border-color)' }}>
+              <input
+                type="text"
+                className="form-input"
+                style={{ gridColumn: 'span 2', fontSize: '0.82rem', padding: '0.45rem 0.75rem' }}
+                placeholder="Search name, destination, code (PKG-...) or tags..."
+                value={pkgSearch}
+                onChange={e => { setPkgSearch(e.target.value); setPkgPage(1); }}
+              />
+              <select
+                className="form-select"
+                style={{ fontSize: '0.8rem', padding: '0.45rem 0.6rem' }}
+                value={pkgDest}
+                onChange={e => { setPkgDest(e.target.value); setPkgPage(1); }}
+              >
+                <option value="all">All Destinations</option>
+                {catalogDestinations.map(d => (
+                  <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+              <select
+                className="form-select"
+                style={{ fontSize: '0.8rem', padding: '0.45rem 0.6rem' }}
+                value={pkgStatus}
+                onChange={e => { setPkgStatus(e.target.value); setPkgPage(1); }}
+              >
+                <option value="all">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="draft">Draft</option>
+                <option value="archived">Archived</option>
+              </select>
+              <select
+                className="form-select"
+                style={{ fontSize: '0.8rem', padding: '0.45rem 0.6rem' }}
+                value={pkgDuration}
+                onChange={e => { setPkgDuration(e.target.value); setPkgPage(1); }}
+              >
+                <option value="all">Any Duration</option>
+                <option value="short">Short (1-3 Days)</option>
+                <option value="medium">Medium (4-7 Days)</option>
+                <option value="long">Long (8+ Days)</option>
+              </select>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <input
+                  type="number"
+                  className="form-input"
+                  style={{ fontSize: '0.78rem', padding: '0.45rem 0.5rem', width: '50%' }}
+                  placeholder="Min $"
+                  value={pkgMinPrice}
+                  onChange={e => { setPkgMinPrice(e.target.value); setPkgPage(1); }}
+                />
+                <input
+                  type="number"
+                  className="form-input"
+                  style={{ fontSize: '0.78rem', padding: '0.45rem 0.5rem', width: '50%' }}
+                  placeholder="Max $"
+                  value={pkgMaxPrice}
+                  onChange={e => { setPkgMaxPrice(e.target.value); setPkgPage(1); }}
+                />
+              </div>
+              <select
+                className="form-select"
+                style={{ fontSize: '0.8rem', padding: '0.45rem 0.6rem' }}
+                value={pkgSort}
+                onChange={e => { setPkgSort(e.target.value); setPkgPage(1); }}
+              >
+                <option value="newest">Sort: Newest</option>
+                <option value="oldest">Sort: Oldest</option>
+                <option value="price_asc">Price (Low → High)</option>
+                <option value="price_desc">Price (High → Low)</option>
+                <option value="name_asc">Name (A-Z)</option>
+                <option value="most_booked">Most Booked</option>
+                <option value="updated_desc">Last Updated</option>
+              </select>
+            </div>
+
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
                 <thead>
@@ -2449,9 +2921,21 @@ export const SuperAdminPanel: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {holidayPackages.map(pkg => {
+                  {catalogPackages.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} style={{ padding: '2.5rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+                        <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--text-heading)', marginBottom: '0.5rem' }}>
+                          No packages match your search
+                        </div>
+                        <button type="button" className="btn btn-sm btn-secondary" onClick={handleClearPkgFilters}>
+                          Clear filters
+                        </button>
+                      </td>
+                    </tr>
+                  ) : catalogPackages.map(pkg => {
                     const isEditing = editingHolidayId === pkg.id;
                     const sellingPrice = (pkg as any).sellingPrice || Math.round(pkg.basePrice * (1 + adminHolidayConfig.partnerMarkupPercent / 100) * (1 - ((pkg as any).discountPercent || 0) / 100));
+                    const pkgStatusVal = pkg.status || ((pkg as any).isActive === false ? 'archived' : 'active');
 
                     return (
                       <tr key={pkg.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
@@ -2474,7 +2958,27 @@ export const SuperAdminPanel: React.FC = () => {
                               ) : (
                                 <div style={{ fontWeight: 800, color: 'var(--text-heading)' }}>{pkg.title}</div>
                               )}
-                              <div style={{ fontSize: '0.72rem', color: '#d97706', fontWeight: 600 }}>{pkg.destination}</div>
+                              <div style={{ fontSize: '0.72rem', color: '#d97706', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span>{pkg.destination}</span>
+                                {pkg.packageCode && (
+                                  <span style={{ fontFamily: 'monospace', background: 'rgba(15,23,42,0.08)', color: 'var(--text-heading)', padding: '1px 5px', borderRadius: 4 }}>
+                                    {pkg.packageCode}
+                                  </span>
+                                )}
+                                <span style={{
+                                  fontSize: '0.65rem',
+                                  padding: '1px 6px',
+                                  borderRadius: 6,
+                                  textTransform: 'uppercase',
+                                  background: pkgStatusVal === 'active' ? 'rgba(16,185,129,0.12)' : pkgStatusVal === 'draft' ? 'rgba(245,158,11,0.12)' : 'rgba(100,116,139,0.12)',
+                                  color: pkgStatusVal === 'active' ? '#10b981' : pkgStatusVal === 'draft' ? '#d97706' : '#64748b'
+                                }}>
+                                  {pkgStatusVal}
+                                </span>
+                                {(pkg.bookingsCount || 0) > 0 && (
+                                  <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>· {pkg.bookingsCount} booked</span>
+                                )}
+                              </div>
                             </div>
                           </div>
                         </td>
@@ -2617,7 +3121,527 @@ export const SuperAdminPanel: React.FC = () => {
                 </tbody>
               </table>
             </div>
+
+            {/* Catalog Pagination */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '1rem', fontSize: '0.8rem', color: 'var(--text-muted)', flexWrap: 'wrap', gap: 8 }}>
+              <span>
+                Showing {catalogPackages.length} of {catalogTotal} packages · Page {pkgPage} of {catalogPages}
+              </span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  disabled={pkgPage <= 1}
+                  onClick={() => setPkgPage(p => Math.max(1, p - 1))}
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  disabled={pkgPage >= catalogPages}
+                  onClick={() => setPkgPage(p => Math.min(catalogPages, p + 1))}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
           </div>
+
+          {/* Sub-section D: Promo Codes & Repeat Customer Rewards */}
+          <div className="card" style={{ padding: '1.5rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '1rem' }}>
+              <div>
+                <h3 style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--text-heading)', margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Tag size={18} color="#d97706" /> Promo Codes &amp; Repeat Customer Rewards ({adminPromos.length})
+                </h3>
+                <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', margin: '4px 0 0' }}>
+                  Package-scoped promo codes with server-side repeat-customer eligibility, redemption tracking, and completion rewards.
+                </p>
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <input
+                  type="text"
+                  className="form-input"
+                  style={{ width: 220, fontSize: '0.8rem', padding: '0.45rem 0.7rem' }}
+                  placeholder="Search promo code or eligibility..."
+                  value={promoSearch}
+                  onChange={e => setPromoSearch(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  style={{ background: '#0f4ca4', borderColor: '#0f4ca4', display: 'flex', alignItems: 'center', gap: 6 }}
+                  onClick={() => {
+                    setEditingPromoId(null);
+                    setPromoForm(initialPromoForm);
+                    setShowPromoModal(true);
+                  }}
+                >
+                  <Plus size={14} /> Create Promo Code
+                </button>
+              </div>
+            </div>
+
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ background: 'var(--bg-card-subtle)', textAlign: 'left', borderBottom: '1px solid var(--border-color)' }}>
+                    <th style={{ padding: '9px 12px', color: 'var(--text-muted)' }}>Code</th>
+                    <th style={{ padding: '9px 12px', color: 'var(--text-muted)' }}>Discount &amp; Cap</th>
+                    <th style={{ padding: '9px 12px', color: 'var(--text-muted)' }}>Scope</th>
+                    <th style={{ padding: '9px 12px', color: 'var(--text-muted)' }}>Eligibility</th>
+                    <th style={{ padding: '9px 12px', color: 'var(--text-muted)' }}>Validity &amp; Usage</th>
+                    <th style={{ padding: '9px 12px', color: 'var(--text-muted)' }}>Status</th>
+                    <th style={{ padding: '9px 12px', color: 'var(--text-muted)' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {adminPromos
+                    .filter(p => !promoSearch.trim() || `${p.code} ${p.description || ''} ${p.eligibility}`.toLowerCase().includes(promoSearch.trim().toLowerCase()))
+                    .map(p => (
+                      <tr key={p._id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                        <td style={{ padding: '10px 12px' }}>
+                          <div style={{ fontWeight: 900, fontFamily: 'monospace', color: '#0f4ca4', fontSize: '0.9rem' }}>{p.code}</div>
+                          {p.description && <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{p.description}</div>}
+                          {p.issuedToEmail && <div style={{ fontSize: '0.68rem', color: '#7c3aed' }}>Issued to: {p.issuedToEmail}</div>}
+                        </td>
+                        <td style={{ padding: '10px 12px' }}>
+                          <div style={{ fontWeight: 800 }}>
+                            {p.discountType === 'percentage' ? `${p.discountValue}% OFF` : `${formatPrice(p.discountValue)} FLAT`}
+                          </div>
+                          {p.maxDiscountCapUSD ? <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Max cap: {formatPrice(p.maxDiscountCapUSD)}</div> : null}
+                          {p.minBookingAmountUSD > 0 ? <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Min order: {formatPrice(p.minBookingAmountUSD)}</div> : null}
+                        </td>
+                        <td style={{ padding: '10px 12px', fontSize: '0.76rem' }}>
+                          {p.appliesTo === 'all' ? 'All Packages' : p.appliesTo === 'specific_packages' ? `${(p.targetPackageIds || []).length} Specific Packages` : 'Destinations / Categories'}
+                          {!p.combinableWithOtherOffers && <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>No stack</div>}
+                        </td>
+                        <td style={{ padding: '10px 12px', fontSize: '0.76rem' }}>
+                          <div style={{ fontWeight: 700 }}>{String(p.eligibility).replace(/_/g, ' ')}</div>
+                          {p.eligibility === 'repeat_customers' && (
+                            <div style={{ fontSize: '0.69rem', color: 'var(--text-muted)' }}>
+                              Prior: {String(p.repeatCondition || 'any').replace(/_/g, ' ')}{p.lookbackMonths ? ` · ${p.lookbackMonths}mo` : ''}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ padding: '10px 12px', fontSize: '0.75rem' }}>
+                          <div>{new Date(p.validFrom).toLocaleDateString()} – {new Date(p.validTo).toLocaleDateString()}</div>
+                          <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                            Used: {p.usageCount || 0}{p.totalUsageLimit ? ` / ${p.totalUsageLimit}` : ''} (Per user: {p.perCustomerLimit || 1})
+                          </div>
+                        </td>
+                        <td style={{ padding: '10px 12px' }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            style={{
+                              padding: '3px 9px',
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              color: p.isActive ? '#059669' : '#64748b',
+                              borderColor: p.isActive ? '#10b981' : 'var(--border-color)'
+                            }}
+                            onClick={async () => {
+                              try {
+                                await promosApi.patch(p._id, { isActive: !p.isActive });
+                                const r = await promosApi.list();
+                                if (r.success) setAdminPromos(r.data || []);
+                              } catch {}
+                            }}
+                          >
+                            {p.isActive ? 'ACTIVE' : 'INACTIVE'}
+                          </button>
+                        </td>
+                        <td style={{ padding: '10px 12px' }}>
+                          <div style={{ display: 'flex', gap: 5 }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-secondary"
+                              style={{ padding: '3px 7px' }}
+                              title="Edit Promo"
+                              onClick={() => {
+                                setEditingPromoId(p._id);
+                                setPromoForm({
+                                  code: p.code,
+                                  description: p.description || '',
+                                  discountType: p.discountType,
+                                  discountValue: p.discountValue,
+                                  maxDiscountCapUSD: p.maxDiscountCapUSD || 0,
+                                  appliesTo: p.appliesTo,
+                                  targetPackageIds: (p.targetPackageIds || []).map((x: any) => typeof x === 'object' ? x._id : x),
+                                  targetDestinations: (p.targetDestinations || []).join(', '),
+                                  targetCategories: (p.targetCategories || []).join(', '),
+                                  eligibility: p.eligibility,
+                                  repeatCondition: p.repeatCondition || 'any',
+                                  repeatTargetPackageIds: (p.repeatTargetPackageIds || []).map((x: any) => typeof x === 'object' ? x._id : x),
+                                  repeatTargetCategories: (p.repeatTargetCategories || []).join(', '),
+                                  lookbackMonths: p.lookbackMonths || 12,
+                                  validFrom: p.validFrom ? new Date(p.validFrom).toISOString().split('T')[0] : initialPromoForm.validFrom,
+                                  validTo: p.validTo ? new Date(p.validTo).toISOString().split('T')[0] : initialPromoForm.validTo,
+                                  totalUsageLimit: p.totalUsageLimit ? String(p.totalUsageLimit) : '',
+                                  perCustomerLimit: p.perCustomerLimit || 1,
+                                  minBookingAmountUSD: p.minBookingAmountUSD || 0,
+                                  isActive: p.isActive,
+                                  combinableWithOtherOffers: Boolean(p.combinableWithOtherOffers)
+                                });
+                                setShowPromoModal(true);
+                              }}
+                            >
+                              <Edit3 size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-secondary"
+                              style={{ padding: '3px 7px', color: '#ef4444' }}
+                              title="Delete Promo"
+                              onClick={async () => {
+                                if (!confirm(`Delete promo code ${p.code}?`)) return;
+                                try {
+                                  await promosApi.remove(p._id);
+                                  const r = await promosApi.list();
+                                  if (r.success) setAdminPromos(r.data || []);
+                                } catch {}
+                              }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  {adminPromos.length === 0 && (
+                    <tr>
+                      <td colSpan={7} style={{ padding: '1.75rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+                        No promo codes configured yet. Click <strong>Create Promo Code</strong> to set up repeat-customer rewards.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {promoRedemptions.length > 0 && (
+              <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid var(--border-color)' }}>
+                <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--text-heading)', marginBottom: 8 }}>
+                  Recent Promo Redemptions &amp; Reservations ({promoRedemptions.length})
+                </div>
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem' }}>
+                    <thead>
+                      <tr style={{ background: 'var(--bg-card-subtle)', textAlign: 'left', borderBottom: '1px solid var(--border-color)' }}>
+                        <th style={{ padding: '6px 10px' }}>Code</th>
+                        <th style={{ padding: '6px 10px' }}>Customer</th>
+                        <th style={{ padding: '6px 10px' }}>Discount</th>
+                        <th style={{ padding: '6px 10px' }}>Status</th>
+                        <th style={{ padding: '6px 10px' }}>Date</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {promoRedemptions.slice(0, 10).map((rd: any) => (
+                        <tr key={rd._id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                          <td style={{ padding: '6px 10px', fontFamily: 'monospace', fontWeight: 700 }}>{rd.code}</td>
+                          <td style={{ padding: '6px 10px' }}>{rd.customerEmail || rd.customerPhone}</td>
+                          <td style={{ padding: '6px 10px', fontWeight: 700, color: '#059669' }}>{formatPrice(rd.discountAmountUSD || 0)}</td>
+                          <td style={{ padding: '6px 10px', textTransform: 'uppercase', fontWeight: 700, color: rd.status === 'redeemed' ? '#059669' : rd.status === 'released' ? '#94a3b8' : '#d97706' }}>{rd.status}</td>
+                          <td style={{ padding: '6px 10px', color: 'var(--text-muted)' }}>{rd.createdAt ? new Date(rd.createdAt).toLocaleString() : '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Bookings Export Modal */}
+          {showExportModal && (
+            <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1050, padding: '1rem' }}>
+              <div className="card" style={{ width: '100%', maxWidth: 620, maxHeight: '90vh', overflowY: 'auto', padding: '1.5rem', borderRadius: 18 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
+                  <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <FileSpreadsheet size={18} color="#059669" /> Export Holiday Bookings (CSV / Excel)
+                  </h3>
+                  <button type="button" onClick={() => setShowExportModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}>
+                    <X size={18} />
+                  </button>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem', marginBottom: '1rem' }}>
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.78rem', fontWeight: 700 }}>File Format</label>
+                    <select className="form-select" value={exportFormat} onChange={e => setExportFormat(e.target.value as 'csv' | 'xlsx')}>
+                      <option value="csv">CSV (.csv)</option>
+                      <option value="xlsx">Excel (.xlsx)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.78rem', fontWeight: 700 }}>Record Scope</label>
+                    <select className="form-select" value={exportScope} onChange={e => setExportScope(e.target.value as 'filtered' | 'all')}>
+                      <option value="filtered">Current Filtered &amp; Sorted View</option>
+                      <option value="all">All Records (Respecting Sort)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div style={{ marginBottom: '1rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <label className="form-label" style={{ fontSize: '0.78rem', fontWeight: 700, margin: 0 }}>Select Columns ({exportColumns.length})</label>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      style={{ fontSize: '0.7rem', padding: '2px 8px' }}
+                      onClick={() => setExportColumns(exportColumns.length === EXPORT_COLUMNS_ALL.length ? ['bookingId', 'customer', 'amount', 'stage'] : EXPORT_COLUMNS_ALL.map(c => c.key))}
+                    >
+                      {exportColumns.length === EXPORT_COLUMNS_ALL.length ? 'Minimal' : 'Select All'}
+                    </button>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, padding: '0.65rem', borderRadius: 10, background: 'var(--bg-card-subtle)', border: '1px solid var(--border-color)' }}>
+                    {EXPORT_COLUMNS_ALL.map(col => (
+                      <label key={col.key} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.76rem', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={exportColumns.includes(col.key)}
+                          onChange={() => setExportColumns(prev => prev.includes(col.key) ? prev.filter(c => c !== col.key) : [...prev, col.key])}
+                        />
+                        {col.label}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.78rem', marginBottom: '1rem', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={exportBackground} onChange={e => setExportBackground(e.target.checked)} />
+                  Run in background &amp; email download link (automatic for &gt;250 rows)
+                </label>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginBottom: exportJobs.length > 0 ? '1rem' : 0 }}>
+                  <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowExportModal(false)}>Cancel</button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    style={{ background: '#059669', borderColor: '#059669' }}
+                    disabled={isExporting}
+                    onClick={handleExportBookings}
+                  >
+                    {isExporting ? 'Exporting...' : `Export ${exportFormat.toUpperCase()}`}
+                  </button>
+                </div>
+
+                {exportJobs.length > 0 && (
+                  <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '0.85rem' }}>
+                    <div style={{ fontSize: '0.78rem', fontWeight: 800, marginBottom: 6 }}>Export Audit Log &amp; Downloads</div>
+                    <div style={{ maxHeight: 170, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {exportJobs.map((job: any) => (
+                        <div key={job._id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.45rem 0.65rem', borderRadius: 8, background: 'var(--bg-card-subtle)', fontSize: '0.74rem' }}>
+                          <div>
+                            <div style={{ fontWeight: 700 }}>{job.filename || `bookings.${job.format}`} · {job.rowCount} rows ({job.status})</div>
+                            <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>By {job.adminEmail} · {new Date(job.createdAt).toLocaleString()}</div>
+                          </div>
+                          {job.status === 'ready' && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-secondary"
+                              style={{ fontSize: '0.7rem', padding: '3px 8px' }}
+                              onClick={() => adminApi.downloadExport(job._id, job.filename || `bookings.${job.format}`)}
+                            >
+                              Download
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Create / Edit Promo Modal */}
+          {showPromoModal && (
+            <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1050, padding: '1rem' }}>
+              <form onSubmit={handleSavePromo} className="card" style={{ width: '100%', maxWidth: 680, maxHeight: '92vh', overflowY: 'auto', padding: '1.5rem', borderRadius: 18 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
+                  <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0f4ca4' }}>
+                    {editingPromoId ? `Edit Promo Code: ${promoForm.code}` : 'Create Repeat-Customer / Package Promo Code'}
+                  </h3>
+                  <button type="button" onClick={() => setShowPromoModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}>
+                    <X size={18} />
+                  </button>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Promo Code *</label>
+                    <input type="text" required className="form-input" style={{ textTransform: 'uppercase' }} value={promoForm.code} onChange={e => setPromoForm({ ...promoForm, code: e.target.value.toUpperCase() })} placeholder="REPEAT15" />
+                  </div>
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Description</label>
+                    <input type="text" className="form-input" value={promoForm.description} onChange={e => setPromoForm({ ...promoForm, description: e.target.value })} placeholder="Returning traveler reward" />
+                  </div>
+
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Discount Type</label>
+                    <select className="form-select" value={promoForm.discountType} onChange={e => setPromoForm({ ...promoForm, discountType: e.target.value as 'percentage' | 'flat' })}>
+                      <option value="percentage">Percentage (%)</option>
+                      <option value="flat">Flat Amount ($)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Discount Value</label>
+                    <input type="number" required min={1} className="form-input" value={promoForm.discountValue} onChange={e => setPromoForm({ ...promoForm, discountValue: parseFloat(e.target.value) || 0 })} />
+                  </div>
+
+                  {promoForm.discountType === 'percentage' && (
+                    <div>
+                      <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Max Discount Cap ($ optional)</label>
+                      <input type="number" min={0} className="form-input" value={promoForm.maxDiscountCapUSD} onChange={e => setPromoForm({ ...promoForm, maxDiscountCapUSD: parseFloat(e.target.value) || 0 })} />
+                    </div>
+                  )}
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Min Booking Amount ($)</label>
+                    <input type="number" min={0} className="form-input" value={promoForm.minBookingAmountUSD} onChange={e => setPromoForm({ ...promoForm, minBookingAmountUSD: parseFloat(e.target.value) || 0 })} />
+                  </div>
+
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Applies To</label>
+                    <select className="form-select" value={promoForm.appliesTo} onChange={e => setPromoForm({ ...promoForm, appliesTo: e.target.value as any })}>
+                      <option value="all">All Packages</option>
+                      <option value="specific_packages">Specific Packages</option>
+                      <option value="destinations_categories">Specific Destinations / Categories</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Customer Eligibility</label>
+                    <select className="form-select" value={promoForm.eligibility} onChange={e => setPromoForm({ ...promoForm, eligibility: e.target.value as any })}>
+                      <option value="everyone">Everyone</option>
+                      <option value="new_customers">New Customers Only</option>
+                      <option value="repeat_customers">Repeat Customers Only (Paid &amp; Confirmed/Completed)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {promoForm.appliesTo === 'specific_packages' && (
+                  <div style={{ marginTop: '0.85rem' }}>
+                    <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Target Packages</label>
+                    <div style={{ maxHeight: 130, overflowY: 'auto', padding: '0.5rem', borderRadius: 8, background: 'var(--bg-card-subtle)', border: '1px solid var(--border-color)', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                      {holidayPackages.map(pkg => (
+                        <label key={pkg.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.74rem', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={promoForm.targetPackageIds.includes(pkg.id)}
+                            onChange={() => setPromoForm(prev => ({
+                              ...prev,
+                              targetPackageIds: prev.targetPackageIds.includes(pkg.id)
+                                ? prev.targetPackageIds.filter(id => id !== pkg.id)
+                                : [...prev.targetPackageIds, pkg.id]
+                            }))}
+                          />
+                          {pkg.title}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {promoForm.appliesTo === 'destinations_categories' && (
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem', marginTop: '0.85rem' }}>
+                    <div>
+                      <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Target Destinations (comma-sep)</label>
+                      <input type="text" className="form-input" value={promoForm.targetDestinations} onChange={e => setPromoForm({ ...promoForm, targetDestinations: e.target.value })} placeholder="Bali, Dubai" />
+                    </div>
+                    <div>
+                      <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Target Categories/Tags (comma-sep)</label>
+                      <input type="text" className="form-input" value={promoForm.targetCategories} onChange={e => setPromoForm({ ...promoForm, targetCategories: e.target.value })} placeholder="Honeymoon, Luxury" />
+                    </div>
+                  </div>
+                )}
+
+                {promoForm.eligibility === 'repeat_customers' && (
+                  <div style={{ marginTop: '0.85rem', padding: '0.75rem', borderRadius: 10, background: 'rgba(124,58,237,0.06)', border: '1px solid rgba(124,58,237,0.2)', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
+                    <div>
+                      <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Prior Qualifying Booking Condition</label>
+                      <select className="form-select" value={promoForm.repeatCondition} onChange={e => setPromoForm({ ...promoForm, repeatCondition: e.target.value as any })}>
+                        <option value="any">Any Earlier Package</option>
+                        <option value="same_package">Same Package</option>
+                        <option value="specific_package_or_category">Specific Package / Category</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="form-label" style={{ fontSize: '0.76rem', fontWeight: 700 }}>Lookback Window (Months)</label>
+                      <input type="number" min={1} className="form-input" value={promoForm.lookbackMonths} onChange={e => setPromoForm({ ...promoForm, lookbackMonths: parseInt(e.target.value) || 0 })} />
+                    </div>
+                    {promoForm.repeatCondition === 'specific_package_or_category' && (
+                      <>
+                        <div>
+                          <label className="form-label" style={{ fontSize: '0.74rem', fontWeight: 700 }}>Prior Target Packages</label>
+                          <div style={{ maxHeight: 90, overflowY: 'auto', padding: '0.4rem', borderRadius: 6, background: 'var(--bg-card)', border: '1px solid var(--border-color)' }}>
+                            {holidayPackages.map(pkg => (
+                              <label key={pkg.id} style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.72rem' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={promoForm.repeatTargetPackageIds.includes(pkg.id)}
+                                  onChange={() => setPromoForm(prev => ({
+                                    ...prev,
+                                    repeatTargetPackageIds: prev.repeatTargetPackageIds.includes(pkg.id)
+                                      ? prev.repeatTargetPackageIds.filter(id => id !== pkg.id)
+                                      : [...prev.repeatTargetPackageIds, pkg.id]
+                                  }))}
+                                />
+                                {pkg.title}
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                        <div>
+                          <label className="form-label" style={{ fontSize: '0.74rem', fontWeight: 700 }}>Prior Categories (comma-sep)</label>
+                          <input type="text" className="form-input" value={promoForm.repeatTargetCategories} onChange={e => setPromoForm({ ...promoForm, repeatTargetCategories: e.target.value })} placeholder="domestic, Bali" />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '0.75rem', marginTop: '0.85rem' }}>
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.74rem', fontWeight: 700 }}>Valid From</label>
+                    <input type="date" required className="form-input" value={promoForm.validFrom} onChange={e => setPromoForm({ ...promoForm, validFrom: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.74rem', fontWeight: 700 }}>Valid To</label>
+                    <input type="date" required className="form-input" value={promoForm.validTo} onChange={e => setPromoForm({ ...promoForm, validTo: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.74rem', fontWeight: 700 }}>Total Limit</label>
+                    <input type="number" min={1} className="form-input" placeholder="Unlimited" value={promoForm.totalUsageLimit} onChange={e => setPromoForm({ ...promoForm, totalUsageLimit: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="form-label" style={{ fontSize: '0.74rem', fontWeight: 700 }}>Per Customer</label>
+                    <input type="number" min={1} required className="form-input" value={promoForm.perCustomerLimit} onChange={e => setPromoForm({ ...promoForm, perCustomerLimit: parseInt(e.target.value) || 1 })} />
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: '1.25rem', marginTop: '0.9rem', fontSize: '0.8rem' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={promoForm.isActive} onChange={e => setPromoForm({ ...promoForm, isActive: e.target.checked })} />
+                    Active
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={promoForm.combinableWithOtherOffers} onChange={e => setPromoForm({ ...promoForm, combinableWithOtherOffers: e.target.checked })} />
+                    Combinable with other offers
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: '1.15rem' }}>
+                  <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowPromoModal(false)}>Cancel</button>
+                  <button type="submit" className="btn btn-sm btn-primary" style={{ background: '#0f4ca4', borderColor: '#0f4ca4' }}>
+                    {editingPromoId ? 'Save Changes' : 'Create Promo Code'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
 
           {/* Full Holiday Package Builder & PDF Import Modal */}
           {showAddHolidayModal && (
