@@ -28,7 +28,11 @@ export interface IHolidayBooking extends Document {
   basePricePerPerson: number;
   markup: number;              // admin configurable markup %
   discountPercent: number;
+  promoCode?: string;
+  promoDiscountUSD?: number;
+  issuedPromoCode?: string;
   totalAmountUSD: number;
+  amountPaidUSD: number;
   paymentStatus: 'unpaid' | 'pending' | 'paid' | 'refunded';
   status: BookingStatus;
   activitySwaps: Array<{
@@ -64,7 +68,11 @@ const HolidayBookingSchema = new Schema<IHolidayBooking>(
     basePricePerPerson: { type: Number, required: true },
     markup: { type: Number, default: 0 },
     discountPercent: { type: Number, default: 0 },
+    promoCode: { type: String, uppercase: true, trim: true },
+    promoDiscountUSD: { type: Number, default: 0 },
+    issuedPromoCode: { type: String, uppercase: true, trim: true },
     totalAmountUSD: { type: Number, required: true },
+    amountPaidUSD: { type: Number, default: 0 },
     paymentStatus: { type: String, enum: ['unpaid', 'pending', 'paid', 'refunded'], default: 'unpaid' },
     status: {
       type: String,
@@ -90,5 +98,8 @@ const HolidayBookingSchema = new Schema<IHolidayBooking>(
 HolidayBookingSchema.index({ customerId: 1 });
 HolidayBookingSchema.index({ packageId: 1 });
 HolidayBookingSchema.index({ status: 1 });
+HolidayBookingSchema.index({ customerEmail: 1, customerPhone: 1 });
+HolidayBookingSchema.index({ travelDateFrom: 1 });
+HolidayBookingSchema.index({ createdAt: -1 });
 
 export const HolidayBooking = mongoose.model<IHolidayBooking>('HolidayBooking', HolidayBookingSchema);

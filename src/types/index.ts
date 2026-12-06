@@ -280,6 +280,11 @@ export interface HolidayPackage {
   reviewCount?: number;
   discountPercent?: number;
   cancellationPolicy?: string;
+  packageCode?: string;
+  status?: 'active' | 'draft' | 'archived';
+  bookingsCount?: number;
+  tags?: string[];
+  updatedAt?: string;
   departures?: Array<{ date: string; seatsTotal: number; seatsBooked: number; priceOverride?: number }>;
 }
 
@@ -299,6 +304,11 @@ export interface HolidayBookingRecord {
   paxChildren: number;
   selectedHotelTier: 'Comfort' | 'Superior' | 'Luxury 5-Star';
   totalAmountUSD: number;
+  amountPaidUSD?: number;
+  paymentStatus?: 'unpaid' | 'pending' | 'paid' | 'refunded';
+  promoCode?: string;
+  promoDiscountUSD?: number;
+  issuedPromoCode?: string;
   wholesaleCostUSD: number;
   markupAmountUSD: number;
   status: HolidayBookingStatus;

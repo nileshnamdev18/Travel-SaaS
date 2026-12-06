@@ -236,6 +236,8 @@ export interface CreateBookingPayload {
   departureCitySelected?: string;
   activitySwaps?: Array<{ dayNumber: number; chosenActivityId: string; chosenActivityTitle: string; priceDelta: number }>;
   specialRequests?: string;
+  promoCode?: string;
+  hasOtherOfferApplied?: boolean;
 }
 
 export const bookingsApi = {
@@ -269,18 +271,94 @@ export interface DashboardStats {
 export const adminApi = {
   dashboard: () => request<ApiResponse<{ stats: DashboardStats; recentBookings: ApiBooking[] }>>('GET', '/admin/dashboard', undefined, true),
 
-  allBookings: (params: { status?: string; page?: number; limit?: number; search?: string } = {}) => {
+  allBookings: (params: { status?: string; page?: number; limit?: number; search?: string; sort?: string } = {}) => {
     const q = new URLSearchParams();
-    Object.entries(params).forEach(([k, v]) => { if (v !== undefined) q.set(k, String(v)); });
+    Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== '') q.set(k, String(v)); });
     return request<PaginatedResponse<ApiBooking>>('GET', `/admin/bookings?${q.toString()}`, undefined, true);
+  },
+
+  exportBookings: async (payload: {
+    format: 'csv' | 'xlsx';
+    scope: 'filtered' | 'all';
+    filters?: { status?: string; search?: string; sort?: string };
+    columns: string[];
+    background?: boolean;
+  }): Promise<{ async: boolean; blob?: Blob; filename?: string; job?: any }> => {
+    const token = getToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const res = await fetch(`${BASE_URL}/admin/bookings/export`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload)
+    });
+    if (res.status === 202) {
+      const json = await res.json();
+      return { async: true, job: json.data };
+    }
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ message: `Export failed (${res.status})` }));
+      throw new Error(err.message || 'Export failed');
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('Content-Disposition') || '';
+    const match = cd.match(/filename="([^"]+)"/);
+    return { async: false, blob, filename: match?.[1] || `bookings.${payload.format}` };
+  },
+
+  listExports: () => request<ApiResponse<any[]>>('GET', '/admin/exports', undefined, true),
+
+  downloadExport: async (id: string, filename: string) => {
+    const token = getToken();
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const res = await fetch(`${BASE_URL}/admin/exports/${id}/download`, { headers });
+    if (!res.ok) throw new Error('Download failed');
+    return { blob: await res.blob(), filename };
   },
 
   allUsers: () => request<ApiResponse<AuthUser[]>>('GET', '/admin/users', undefined, true),
 
-  allPackages: () => request<ApiResponse<ApiHolidayPackage[]>>('GET', '/admin/packages', undefined, true),
+  allPackages: (params: {
+    search?: string;
+    destination?: string;
+    status?: string;
+    duration?: string;
+    minPrice?: string;
+    maxPrice?: string;
+    sort?: string;
+    page?: number;
+    limit?: number;
+  } = {}) => {
+    const q = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== '') q.set(k, String(v)); });
+    return request<PaginatedResponse<ApiHolidayPackage> & { facets?: { destinations: string[] } }>('GET', `/admin/packages?${q.toString()}`, undefined, true);
+  },
 
   toggleUser: (id: string) =>
     request<ApiResponse<AuthUser>>('PATCH', `/admin/users/${id}/toggle`, undefined, true)
+};
+
+// ─── Promo Codes (Repeat Customer & Scoped Offers) ───────────────────────────
+export const promosApi = {
+  validate: (payload: {
+    code: string;
+    packageId: string;
+    bookingAmountUSD: number;
+    customerEmail?: string;
+    customerPhone?: string;
+    hasOtherOfferApplied?: boolean;
+  }) => request<ApiResponse<any>>('POST', '/promos/validate', payload),
+  list: (params: { search?: string; active?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (params.search) q.set('search', params.search);
+    if (params.active) q.set('active', params.active);
+    return request<ApiResponse<any[]>>('GET', `/promos?${q.toString()}`, undefined, true);
+  },
+  redemptions: () => request<ApiResponse<any[]>>('GET', '/promos/redemptions/all', undefined, true),
+  create: (data: any) => request<ApiResponse<any>>('POST', '/promos', data, true),
+  patch: (id: string, data: any) => request<ApiResponse<any>>('PATCH', `/promos/${id}`, data, true),
+  remove: (id: string) => request<ApiResponse<void>>('DELETE', `/promos/${id}`, undefined, true)
 };
 
 // ─── Config ────────────────────────────────────────────────────────────────────
