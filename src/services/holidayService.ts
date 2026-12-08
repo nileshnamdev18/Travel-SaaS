@@ -6,7 +6,7 @@ import {
   DayItinerary,
   ActivityOption
 } from '../types';
-import { packagesApi, bookingsApi, configApi } from './apiClient';
+import { packagesApi, bookingsApi, configApi, getToken } from './apiClient';
 
 
 // ======================== SERVICE CLASS ========================
@@ -284,8 +284,10 @@ class HolidayBackendService {
       // ignore
     }
 
-    // Sync to Express MongoDB
-    configApi.update(cfg as any).catch(() => {});
+    // Sync to Express MongoDB only when authenticated
+    if (getToken()) {
+      configApi.update(cfg as any).catch(() => {});
+    }
   }
 
   public calculatePackageSellingPrice(basePrice: number, partnerMarkupPercent: number): number {

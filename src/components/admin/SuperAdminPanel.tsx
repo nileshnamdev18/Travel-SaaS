@@ -1644,11 +1644,16 @@ export const SuperAdminPanel: React.FC = () => {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '1rem' }}>
               <div>
                 <h3 style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--text-heading)', margin: 0 }}>
-                  Active Visa Applications Pipeline ({visaApplications.length})
+                  Active Visa Applications Pipeline ({sourceVisaApplications.length})
                 </h3>
                 <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', margin: '4px 0 0' }}>
                   Monitor applicant biodata, OCR results, and advance applications through the consular pipeline.
                 </p>
+                {adminVisaApps === null && (
+                  <div style={{ marginTop: 6, fontSize: '0.75rem', fontWeight: 700, color: '#d97706', background: 'rgba(245,158,11,0.1)', padding: '4px 10px', borderRadius: 8, display: 'inline-block' }}>
+                    ⚠️ Viewing local session data — Sign In as Super Admin to sync &amp; persist updates to MongoDB.
+                  </div>
+                )}
               </div>
 
               {/* Status Filter */}
@@ -1694,9 +1699,14 @@ export const SuperAdminPanel: React.FC = () => {
                       <td style={{ padding: '12px 14px' }}>
                         <div style={{ fontWeight: 700 }}>{app.country}</div>
                         <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{app.visaType}</div>
-                        <span style={{ fontSize: '0.7rem', fontWeight: 700, padding: '2px 6px', borderRadius: 10, background: app.flowType === 'sticker' ? 'rgba(217,119,6,0.1)' : 'rgba(124,58,237,0.1)', color: app.flowType === 'sticker' ? '#d97706' : '#7c3aed' }}>
-                          {app.flowType === 'sticker' ? '📮 Sticker' : '🌐 e-Visa'}
-                        </span>
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 2 }}>
+                          <span style={{ fontSize: '0.7rem', fontWeight: 700, padding: '2px 6px', borderRadius: 10, background: app.flowType === 'sticker' ? 'rgba(217,119,6,0.1)' : 'rgba(124,58,237,0.1)', color: app.flowType === 'sticker' ? '#d97706' : '#7c3aed' }}>
+                            {app.flowType === 'sticker' ? '📮 Sticker' : '🌐 e-Visa'}
+                          </span>
+                          <span style={{ fontSize: '0.68rem', fontWeight: 700, padding: '2px 6px', borderRadius: 10, background: app.paymentStatus === 'paid' ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)', color: app.paymentStatus === 'paid' ? '#059669' : '#d97706', textTransform: 'uppercase' }}>
+                            {app.paymentStatus || 'pending'}
+                          </span>
+                        </div>
                       </td>
                       <td style={{ padding: '12px 14px' }}>
                         <div style={{ fontWeight: 700, color: '#059669' }}>{app.guaranteedDeliveryDate || 'Standard'}</div>
@@ -1753,9 +1763,17 @@ export const SuperAdminPanel: React.FC = () => {
                           )}
                           {app.flowType === 'sticker' || app.doorstepAddress ? (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                              {(app.appointmentCity || app.travelPurpose || app.professionType) && (
+                                <div style={{ fontSize: '0.71rem', color: 'var(--text-heading)' }}>
+                                  {app.travelPurpose && <span><strong>Purpose:</strong> {app.travelPurpose} · </span>}
+                                  {app.professionType && <span><strong>Profile:</strong> {app.professionType} · </span>}
+                                  {app.appointmentCity && <span><strong>VFS:</strong> {app.appointmentCity}{app.appointmentDate ? ` (${app.appointmentDate})` : ''}</span>}
+                                  {typeof app.visitedRecently === 'boolean' && <span> · Prior Visit: {app.visitedRecently ? 'Yes' : 'No'}</span>}
+                                </div>
+                              )}
                               {app.doorstepAddress && (
                                 <div>
-                                  <span style={{ fontWeight: 700, color: '#d97706' }}>📦 Doorstep:</span> {app.doorstepAddress.city} ({app.doorstepAddress.pickupSlot})
+                                  <span style={{ fontWeight: 700, color: '#d97706' }}>📦 Doorstep:</span> {app.doorstepAddress.addressLine ? `${app.doorstepAddress.addressLine}, ` : ''}{app.doorstepAddress.city}{app.doorstepAddress.pincode ? ` - ${app.doorstepAddress.pincode}` : ''} ({app.doorstepAddress.pickupSlot})
                                 </div>
                               )}
                               <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>

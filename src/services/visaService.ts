@@ -6,7 +6,7 @@ import {
   DoorstepAddress,
   PassportOCRData
 } from '../types';
-import { visasApi, visaConfigApi } from './apiClient';
+import { visasApi, visaConfigApi, getToken } from './apiClient';
 
 // ======================== ATLYS INDIA INITIAL DATABASE SEED ========================
 
@@ -663,6 +663,7 @@ class VisaBackendService {
     const apps = this.getApplications();
     const trackingId = app.trackingId || `VIS-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const newRecord: VisaApplicationRecord = {
+      ...(app as any),
       id: app.id || `app-${Date.now()}`,
       trackingId,
       applicantName: app.applicantName || 'Applicant',
@@ -674,6 +675,7 @@ class VisaBackendService {
       visaType: app.visaType || 'Tourist Visa',
       flowType: app.flowType || 'evisa',
       status: app.status || 'ocr_verified',
+      paymentStatus: (app as any).paymentStatus || 'pending',
       submissionDate: new Date().toISOString().slice(0, 16).replace('T', ' '),
       estimatedCompletion: app.estimatedCompletion || this.calculateGuaranteedDate(3),
       guaranteedDeliveryDate: app.guaranteedDeliveryDate || this.calculateGuaranteedDate(app.flowType === 'sticker' ? 15 : 3),
@@ -699,11 +701,14 @@ class VisaBackendService {
 
   public updateApplicationStatus(trackingId: string, status: VisaApplicationStatus, note?: string): VisaApplicationRecord[] {
     const apps = this.getApplications();
+    const statusStr = String(status);
+    const isPaidStatus = statusStr === 'embassy_processing' || statusStr === 'courier_dispatched' || statusStr === 'approved';
     const updated = apps.map(a => {
       if (a.trackingId === trackingId || a.id === trackingId) {
         return {
           ...a,
           status,
+          ...(isPaidStatus ? { paymentStatus: 'paid' } : {}),
           adminNotes: note ? `${a.adminNotes || ''} [Admin: ${note}]` : a.adminNotes
         };
       }
@@ -731,7 +736,7 @@ class VisaBackendService {
     } catch (e) {
       // ignore
     }
-    if (pushToBackend) {
+    if (pushToBackend && getToken()) {
       visaConfigApi.update(cfg).catch(err => console.warn('[visaService] backend config update failed:', err));
     }
   }

@@ -27,7 +27,8 @@ import {
   Lock,
   CreditCard,
   Sparkles,
-  UserCheck
+  UserCheck,
+  RefreshCw
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import jsPDF from 'jspdf';
@@ -68,6 +69,7 @@ export const VisaModule: React.FC = () => {
     visaDestinations,
     visaApplications,
     createVisaApplication,
+    updateVisaApplicationStatus,
     adminVisaConfig,
     calculateGuaranteedDate
   } = useApp();
@@ -156,12 +158,26 @@ export const VisaModule: React.FC = () => {
   const [trackingInput, setTrackingInput] = useState('');
   const [trackingLookupResult, setTrackingLookupResult] = useState<any | null | 'not_found'>(null);
 
-  // Sync URL ?visaTrack= if present
+  // Sync URL ?visaTrack= if present & auto-fetch application
   useEffect(() => {
     const ref = new URLSearchParams(window.location.search).get('visaTrack');
     if (ref) {
-      setTrackingInput(ref);
+      const cleanRef = ref.trim();
+      setTrackingInput(cleanRef);
       setScreen('tracker');
+      visaAppsApi.track(cleanRef)
+        .then(res => {
+          if (res.success && res.data) {
+            setTrackingLookupResult(res.data);
+          } else {
+            const found = visaApplications.find(a => a.trackingId.toLowerCase() === cleanRef.toLowerCase());
+            setTrackingLookupResult(found || 'not_found');
+          }
+        })
+        .catch(() => {
+          const found = visaApplications.find(a => a.trackingId.toLowerCase() === cleanRef.toLowerCase());
+          setTrackingLookupResult(found || 'not_found');
+        });
     }
   }, []);
 
@@ -437,13 +453,22 @@ export const VisaModule: React.FC = () => {
       flowType: visaFlow,
       passportNumber: travelers[0].passportNumber,
       submissionDate: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      travelDate,
+      travelEndDate: visaFlow === 'sticker' ? travelEndDate : undefined,
+      travelPurpose: visaFlow === 'sticker' ? travelPurpose : 'Tourism',
+      appointmentCity: visaFlow === 'sticker' ? selectedVfsCity : undefined,
+      appointmentDate: visaFlow === 'sticker' ? appointmentDate : undefined,
+      visitedRecently: visaFlow === 'sticker' && visitedRecently !== null ? visitedRecently : undefined,
+      professionType: visaFlow === 'sticker' ? professionType : undefined,
+      applicants: travelers,
       govFeeUSD: govFee,
       platformFeeUSD: platformFee,
       totalAmountUSD: totalAmount,
       guaranteedDeliveryDate: guaranteedDate,
       status: backendCreated?.status || 'ocr_verified',
+      paymentStatus: 'pending',
       doorstepAddress: visaFlow === 'sticker' ? doorstepData : undefined
-    });
+    } as any);
 
     const merged = backendCreated
       ? {
@@ -490,6 +515,7 @@ export const VisaModule: React.FC = () => {
             handler: async (response: any) => {
               const vRes = await visaAppsApi.verifyPayment(bid, response);
               if (vRes.success && vRes.data) setCurrentApplication(vRes.data);
+              updateVisaApplicationStatus(currentApplication.trackingId, 'embassy_processing', 'Razorpay payment verified & submitted to embassy.');
               confetti({ particleCount: 90, spread: 75, origin: { y: 0.5 } });
               toast.show('Razorpay payment verified! Submitted to embassy.', 'success');
               setIsPaying(false);
@@ -516,6 +542,7 @@ export const VisaModule: React.FC = () => {
         const vRes = await visaAppsApi.verifyPayment(bid);
         if (vRes.success && vRes.data) {
           setCurrentApplication(vRes.data);
+          updateVisaApplicationStatus(currentApplication.trackingId, 'embassy_processing', 'Payment authorized & submitted to embassy.');
           setShowPayModal(false);
           setIsPaying(false);
           confetti({ particleCount: 90, spread: 75, origin: { y: 0.5 } });
@@ -524,6 +551,7 @@ export const VisaModule: React.FC = () => {
         }
       } catch {}
     }
+    updateVisaApplicationStatus(currentApplication.trackingId, 'embassy_processing', `Payment authorized via ${payMethod.toUpperCase()} & submitted to embassy.`);
     setCurrentApplication((prev: any) =>
       prev
         ? {
@@ -1673,10 +1701,16 @@ export const VisaModule: React.FC = () => {
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label">Contact Email (e-Visa Delivery) *</label>
                   <input type="email" className="form-input" value={contactEmail} onChange={e => setContactEmail(e.target.value)} placeholder="rahul@example.com" />
+                  {contactEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail.trim()) && (
+                    <div style={{ fontSize: '0.72rem', color: '#ef4444', marginTop: 3 }}>Enter a valid email address</div>
+                  )}
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label">Mobile / WhatsApp *</label>
                   <input type="tel" className="form-input" value={contactPhone} onChange={e => setContactPhone(e.target.value)} placeholder="+91 98201 44521" />
+                  {contactPhone.trim() && contactPhone.replace(/[^0-9]/g, '').length < 10 && (
+                    <div style={{ fontSize: '0.72rem', color: '#ef4444', marginTop: 3 }}>Enter a valid 10-digit mobile number</div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1907,8 +1941,8 @@ export const VisaModule: React.FC = () => {
             </div>
 
             <div style={{ padding: '0.9rem', borderRadius: 12, background: 'var(--bg-card-subtle)', border: '1px solid var(--border-color)' }}>
-              <label className="form-label">Doorstep Passport Pickup Pincode Check</label>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <label className="form-label">Doorstep Passport Pickup Pincode Check *</label>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <input
                   type="text"
                   maxLength={6}
@@ -1919,16 +1953,30 @@ export const VisaModule: React.FC = () => {
                   onChange={e => {
                     const v = e.target.value.replace(/[^0-9]/g, '');
                     setDoorstepData({ ...doorstepData, pincode: v });
-                    setPincodeStatus(v.length === 6 ? 'supported' : 'idle');
+                    setPincodeStatus(/^[1-9][0-9]{5}$/.test(v) ? 'supported' : v.length > 0 ? 'invalid' : 'idle');
                   }}
                 />
                 {pincodeStatus === 'supported' && (
                   <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#059669' }}>✓ Insured doorstep pickup supported</span>
                 )}
+                {pincodeStatus === 'invalid' && (
+                  <span style={{ fontSize: '0.78rem', fontWeight: 600, color: '#ef4444' }}>Enter a valid 6-digit Indian pincode (starts 1–9)</span>
+                )}
               </div>
             </div>
 
-            <button className="btn btn-primary" style={{ background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, padding: '0.85rem', fontWeight: 800, justifyContent: 'center' }} onClick={() => setStickerStep(3)}>
+            <button
+              className="btn btn-primary"
+              style={{ background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, padding: '0.85rem', fontWeight: 800, justifyContent: 'center' }}
+              onClick={() => {
+                if (!/^[1-9][0-9]{5}$/.test(doorstepData.pincode.trim())) {
+                  setPincodeStatus('invalid');
+                  toast.show('Please enter a valid 6-digit Indian pincode (e.g. 560001).', 'error');
+                  return;
+                }
+                setStickerStep(3);
+              }}
+            >
               Confirm {appointmentDate}, {selectedVfsCity} <ArrowRight size={15} />
             </button>
           </div>
@@ -1968,7 +2016,17 @@ export const VisaModule: React.FC = () => {
               </div>
             </div>
 
-            <button className="btn btn-primary" style={{ background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, padding: '0.85rem', fontWeight: 800, justifyContent: 'center' }} onClick={() => setStickerStep(4)}>
+            <button
+              className="btn btn-primary"
+              style={{ background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, padding: '0.85rem', fontWeight: 800, justifyContent: 'center' }}
+              onClick={() => {
+                if (!travelDate || !travelEndDate || travelEndDate < travelDate) {
+                  toast.show('Return date must be on or after your departure date.', 'error');
+                  return;
+                }
+                setStickerStep(4);
+              }}
+            >
               Confirm Travel Dates <ArrowRight size={15} />
             </button>
           </div>
@@ -2092,8 +2150,13 @@ export const VisaModule: React.FC = () => {
               className="btn btn-primary"
               style={{ background: '#0F4CA4', borderColor: '#0F4CA4', borderRadius: 100, padding: '0.85rem', fontWeight: 800, justifyContent: 'center' }}
               onClick={() => {
-                if (!activeTraveler.fullName.trim() || !activeTraveler.passportNumber.trim()) {
-                  toast.show('Please scan or enter Name and Passport Number first.', 'error');
+                const missingTraveler = travelers.find(t => !t.fullName.trim() || !t.passportNumber.trim());
+                if (missingTraveler) {
+                  toast.show('Please scan or enter Name and Passport Number for all travelers first.', 'error');
+                  return;
+                }
+                if (visitedRecently === null) {
+                  toast.show('Please indicate whether you visited in the last 5 years.', 'error');
                   return;
                 }
                 setStickerStep(5);
@@ -2220,6 +2283,28 @@ export const VisaModule: React.FC = () => {
           <button className="btn btn-sm btn-primary" style={{ background: '#6d28d9', borderColor: '#6d28d9' }} onClick={handleTrackLookup}>
             Track
           </button>
+          {(trackingLookupResult && trackingLookupResult !== 'not_found' ? trackingLookupResult : currentApplication)?.trackingId && (
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              title="Refresh live status from server"
+              onClick={() => {
+                const activeRef = (trackingLookupResult && trackingLookupResult !== 'not_found' ? trackingLookupResult : currentApplication)?.trackingId;
+                if (!activeRef) return;
+                setTrackingInput(activeRef);
+                visaAppsApi.track(activeRef)
+                  .then(res => {
+                    if (res.success && res.data) {
+                      setTrackingLookupResult(res.data);
+                      toast.show('Tracker refreshed from server.', 'success');
+                    }
+                  })
+                  .catch(() => toast.show('Could not reach server; showing local status.', 'info'));
+              }}
+            >
+              <RefreshCw size={13} /> Refresh
+            </button>
+          )}
         </div>
       </div>
 
