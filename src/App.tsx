@@ -55,7 +55,7 @@ const AppContent: React.FC = () => {
                 <span style={{ fontSize: '1.35rem', fontWeight: 900, color: 'var(--text-heading)', letterSpacing: '-0.02em' }}>TRAVEL</span>
                 <span style={{ fontSize: '1.35rem', fontWeight: 900, color: 'var(--brand-accent)', letterSpacing: '-0.02em' }}>PULSE</span>
                 <span style={{ fontSize: '0.65rem', background: 'rgba(37,99,235,0.1)', color: 'var(--brand-blue)', padding: '2px 8px', borderRadius: 'var(--radius-full)', fontWeight: 700 }}>
-                  Global Platform â€¢ SaaS
+                  Global Platform • SaaS
                 </span>
               </div>
               <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '8px', maxWidth: '600px' }}>
@@ -155,16 +155,16 @@ const AppContent: React.FC = () => {
             color: 'var(--text-muted)'
           }}>
             <div>
-              Â© 2026 TravelPulse AI Inc. All rights reserved. Your trusted travel booking partner.
+              © 2026 TravelPulse AI Inc. All rights reserved. Your trusted travel booking partner.
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
               <span>Privacy Policy</span>
-              <span>â€¢</span>
+              <span>•</span>
               <span>Terms & Conditions</span>
-              <span>â€¢</span>
+              <span>•</span>
               <span>User Agreement</span>
-              <span>â€¢</span>
+              <span>•</span>
               <span>IATA No: 14-3 0184 2</span>
             </div>
           </div>
